@@ -1,0 +1,5 @@
+Pillow>=10
+pywin32>=306
+imageio-ffmpeg>=0.5
+requests>=2.31
+windows-capture==2.0.1

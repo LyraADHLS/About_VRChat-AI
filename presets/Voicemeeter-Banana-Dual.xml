@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<VBAudioVoicemeeterSettings>
+<VoiceMeeterParameters>
+	<LabelVirtualStrip1>AI TTS</LabelVirtualStrip1>
+	<LabelVirtualStrip2>VRChat AUX</LabelVirtualStrip2>
+	<Strip index='1' mute='0' vaio='0' solo='0' mono='0' muc='0' prg_c='0' prg_g='0' busa='0' busa2='0' busa3='0' busb='0' busb2='0' greenmode='0' karaoke='0' stripmode='0' dblevel='0.00' dblimit='12.00' />
+	<Strip index='2' mute='0' vaio='0' solo='0' mono='0' muc='0' prg_c='0' prg_g='0' busa='0' busa2='0' busa3='0' busb='0' busb2='0' greenmode='0' karaoke='0' stripmode='0' dblevel='0.00' dblimit='12.00' />
+	<Strip index='3' mute='0' vaio='0' solo='0' mono='0' muc='0' prg_c='0' prg_g='0' busa='0' busa2='0' busa3='0' busb='0' busb2='0' greenmode='0' karaoke='0' stripmode='0' dblevel='0.00' dblimit='12.00' />
+	<Strip index='4' mute='0' vaio='0' solo='0' mono='0' muc='0' prg_c='0' prg_g='0' busa='0' busa2='0' busa3='0' busb='1' busb2='0' greenmode='0' karaoke='0' stripmode='0' dblevel='0.00' dblimit='12.00' />
+	<Strip index='5' mute='0' vaio='0' solo='0' mono='0' muc='0' prg_c='0' prg_g='0' busa='0' busa2='0' busa3='0' busb='0' busb2='0' greenmode='0' karaoke='0' stripmode='0' dblevel='0.00' dblimit='12.00' />
+	<Bus index='4' mute='0' vaio='0' mono='0' cross='0' BusMode='0' EQon='0' SEL='0' monitor='0' dblevel='0.00' greenmode='0' dblimit='12.00' />
+</VoiceMeeterParameters>
+</VBAudioVoicemeeterSettings>

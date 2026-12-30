@@ -1,0 +1,94 @@
+# 复制为 my_avatar.toml，把 My 开头的示例名换成 Avatar 已开放的 OSC 参数名。
+# 独立控制轴使用 Float。零对应中立姿势，下面注明各组的值域和方向。
+# 缺少某组时删除或注释整组。头颈和躯干的成对参数可一起留空。
+# 选择本文件的副本：VRChat.bat --avatar-profile avatar_profiles/my_avatar.toml
+
+name = "My Avatar"
+# body_guidance = "在此写已实测的蹲姿、前弯或伸手的轴值。"
+
+[motion]
+# 控制周期和桌面端能稳定转动的最低输入。使用连续模拟输入且没有死区时可将下限设为 0。
+tick_ms = 16
+look_horizontal_min_power = 0.6
+# 桌面相对转身用 AngularY 回读。每单位读数对应的度/秒，设为 0 可关闭按度数转身。
+angular_y_scale = 1.0
+# 仅在实测本机转速曲线后启用。满输入转速为 0 时按 AngularY 累计角度。
+# turn_deadzone = 0.0
+# turn_max_dps = 0.0
+# 可选。用自己的控制器测量双臂后再填。相对路径从这个 TOML 所在目录算起。
+# arm_calibration = "arm-fit/arm-calibration.json"
+# 两轴手和七轴手都能测量指尖。按厘米捏合需要七轴手。
+# finger_calibration = "arm-fit/finger-calibration.json"
+# 可选。仅在两侧同步精度一致且已确认实际位数时填写，以下位数只作示例。
+# arm_bits = [5, 5, 6, 6, 5, 6]
+# finger_bits = [4, 4, 3, 3, 3, 4, 3]  # 七轴手的示例。两轴手只填握合、食指两项。
+# 可选。模型在头颈回零时切换追踪而引起身体跳动时，可标定很小的颈部静止俯仰值。
+neck_rest_pitch = 0.0
+# 站立时的自动胯部位移比例。双脚容易随胯部滑动时调低，主动姿势仍可用完整幅度。
+standing_hip_scale = 1.0
+# 可选。用实测双脚支撑姿势的骨盆前移、大腿前摆、屈膝、脚尖上抬值分别除以骨盆下沉量。
+# 双腿接近对称且同时指定前后轴和下沉量时启用。以下仅为格式示例，请按自己的模型标定。
+# support_per_drop = [-0.46, 0.37, 0.87, 0.17]
+# 可选。下沉轴值和对应的实际下降厘米数。两列递增，覆盖轴值 0～1。
+# pelvis_drop_cm = [[0, 0], [0.5, 6], [1, 18]]
+# 可选。脚底 IK 切换时的下沉量、前移量、大腿前摆、屈膝、脚尖上抬。依赖 support_per_drop。
+# support_entry = [0.06, -0.03, 0.02, 0.05, 0.01]
+# 可选。深蹲与自由站姿之间的过渡姿势。按 support_entry 的顺序填实测值，下沉和屈膝都应更大。
+# support_bend = [0.12, -0.04, 0.26, 0.22, 0.27]
+
+[parameters]
+thinking = ""                         # 可选 Bool
+neck_horizontal = "MyNeckYaw"         # -1～1，正值向右转头
+neck_vertical = "MyNeckPitch"          # -1～1，正值抬头
+torso_horizontal = "MyTorsoYaw"       # -1～1，正值向右扭转
+torso_vertical = "MyTorsoLean"         # -1～1，正值前弯
+# foot_lift = "MyFootLift"             # 可选，-1～1，负值抬左脚、正值抬右脚、0 落地
+
+[capabilities]
+planted_stance = false                # 仅在双脚 IK 和 [motion].support_entry 都已实测时开启
+head = true                           # VRChat 通用视角输入
+gaze = true                           # VRChat 通用眼球输入
+torso = true                          # 没有躯干参数时设为 false
+arms = true                           # 没有手臂参数时设为 false
+fingers = true                        # 没有手指参数时设为 false
+face = false
+
+[arm_axes.left]
+lift = "MyLeftArmLift"                # 0～1，抬臂
+bend = "MyLeftElbowBend"              # 0～1，屈肘
+wrist = "MyLeftWristTurn"             # -1～1，转腕
+reach = "MyLeftArmReach"              # 可选，-1～1，正值向前伸
+# twist = "MyLeftArmTwist"            # 可选，-1～1，上臂旋转。双臂标定时需要左右两侧都接入。
+
+[arm_axes.right]
+lift = "MyRightArmLift"
+bend = "MyRightElbowBend"
+wrist = "MyRightWristTurn"
+reach = "MyRightArmReach"
+# twist = "MyRightArmTwist"
+
+[body_axes]
+# 数组内按注释中的顺序填写，每个参数名对应一个轴。
+left_shoulder = ["MyLeftShoulderLift"]  # -1～1，正值耸肩
+right_shoulder = ["MyRightShoulderLift"]
+left_fingers = ["MyLeftGrip", "MyLeftIndexCurl"]  # 0～1，四指收拢、食指收拢
+right_fingers = ["MyRightGrip", "MyRightIndexCurl"]
+# 独立手指用以下两行替换上面的两行。依次为拇食中无小的弯曲、拇指对掌、四指张开，范围 -1～1。
+# left_fingers = ["LThumb", "LIndex", "LMiddle", "LRing", "LLittle", "LOppose", "LSpread"]
+# right_fingers = ["RThumb", "RIndex", "RMiddle", "RRing", "RLittle", "ROppose", "RSpread"]
+waist = ["MyWaistSideBend"]            # -1～1，正值向右侧弯
+pelvis = ["MyPelvisSide", "MyPelvisForward", "MyPelvisDrop"]  # 右移、前移、下降，范围 -1～1、-1～1、0～1
+# 大腿前摆、屈膝、抬脚尖、向外打开，范围 -1～1、0～1、-1～1、0～1。
+# 第四项可选。Avatar 的 Animator 已接好相应参数时再填写。
+left_leg = ["MyLeftThighSwing", "MyLeftKneeBend", "MyLeftAnklePitch", "MyLeftLegOut"]
+right_leg = ["MyRightThighSwing", "MyRightKneeBend", "MyRightAnklePitch", "MyRightLegOut"]
+
+# 可选接触反馈。有能通过 OSC 回传 0～1 接近读数的 Receiver 时再启用。
+# [body_sensors]
+# MyRightHandNearHip = "右手靠近右胯"
+#
+# [contact_targets.right_hip]
+# sensor = "MyRightHandNearHip"
+# side = "right"
+# pose = [0.0, 0.0, 0.0, 0.0]  # 用实测姿势填写，对应 lift、bend、wrist、reach；省略 reach 时填三项
+# axis = "lift"                 # 允许根据接近读数微调的轴

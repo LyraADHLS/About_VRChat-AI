@@ -1,0 +1,191 @@
+# VRChat AI 玩家 · Windows 双开默认配置。个人设置可复制到 config.local.toml
+# ---------------------------------------------------------------------------
+# 本工程把 AI 当成"一个普通玩家"来接入 VRChat：
+#   说话 -> OSC /chatbox/input（头顶气泡）
+#   感知 -> 客户端日志（事件/聊天文字）+ OSC 回传的 Avatar 参数
+#   情绪 -> OSC /avatar/parameters/*
+#   走路 -> OSC /input/*（默认启用）
+#   思考 -> 官方云 API（OpenAI 兼容的 /chat/completions 流式）
+
+[language]
+display = "zh"             # 聊天框文字：zh / ja / en
+speech = "zh"              # 实际语音：zh / ja / en；与 display 不同时同轮生成双语稿
+allow_runtime_switch = false # 使用与系统语音匹配的语言
+
+[identity]
+# 角色名。用来过滤"自己说的话"，也会写进人设。
+name = "AI"
+aliases = []               # 可选的角色别名
+
+[osc]
+host = "127.0.0.1"
+send_port = 9000   # 发给 VRChat（VRChat 默认监听 9000/UDP）
+recv_port = 9001   # 收 VRChat 发来的参数（VRChat 默认发到 9001/UDP）
+listen = true
+
+[attention]
+idle_check_seconds = 25 # 普通场景等待安静的秒数，也是已选话题等待上限；0 关闭主动开口机会
+body_review_seconds = 6 # 普通身体重规划的最短间隔；0 关闭独立身体模型
+mode = "sense"          # 所有环境声音进入 AI 的上下文，由她判断接话或沉默
+
+[chatbox]
+max_chars = 144            # 气泡长度上限（若你的客户端不同请改这里）
+flush_min_chars = 12       # 攒够这么多新字就先推一段：越小越快，越容易闪烁
+flush_min_interval_ms = 350
+display_ms = 5000          # 说完后的收集窗口，这期间的输入留给下一轮
+
+[tts]
+# provider 可选：sapi / edge / gpt-sovits / openai。
+# 系统语音版使用 SAPI，音色版使用 GPT-SoVITS 和随包的参考音频、逐字稿。
+enabled = true
+allow_runtime_voice_control = true # AI 可开启/关闭自己的 TTS，状态持续到本次运行结束
+provider = "sapi"
+voice = ""
+model = ""
+base_url = "http://127.0.0.1:9880"
+api_key_env = ""
+ref_audio = ""
+ref_text = ""
+text_lang = "zh"
+prompt_lang = "zh"
+text_split_method = "cut5" # GPT-SoVITS 按标点分段，在服务内合并成一条音频
+batch_size = 4             # 同批推理的最大片段数，内存紧张时可改回 1
+whole_turn = true          # 先收齐并校验完整语音稿，字幕等实际开口
+early_sentence = false     # 整段播放，合成速度足够快时可试用 true 让长回复分句开口
+speed_factor = 1.0
+top_k = 5
+top_p = 1.0
+temperature = 1.0
+seed = 42                    # 固定采样种子，减少同一句话每次音色细节的随机漂移
+repetition_penalty = 1.35
+rate = 0                   # SAPI 语速，范围 -10 到 10
+volume = 100               # SAPI 音量，0 到 100
+playback = true            # false 时只合成 WAV，便于无声环境测试
+output_device = "Voicemeeter Input"  # TTS 进入 Voicemeeter 的 VAIO 通道，再由 B1 作为 AI 麦克风
+keep_audio = false
+output_dir = "logs/tts"
+timeout_s = 120            # CPU 长文本合成需要更长时间
+wait_timeout_s = 180
+
+[audio_monitor]
+# 当前由程序把 玩家 的游戏声音转回实体设备，Voicemeeter AUX 的 A1 保持关闭。
+# 如果改用 AUX → A1 直接回放，确认耳机已能听到游戏声音后，再关闭这里以避免双重播放。
+enabled = true              # 捕获 profile=1 后回放到真实耳机
+process_profile = "1"      # Quick Launcher 中 玩家 使用 --profile=1
+device = ""                 # 留空自动跟随 Windows 当前默认播放设备
+retry_s = 2
+buffer_ms = 60
+
+[vision]
+# 按需视觉：只有 AI 自己输出 look=scene 时，才捕获 AI 自己的 VRChat 窗口。
+enabled = false
+mode = "direct"             # direct：截图直接给 DeepSeek；local：先由本地 Qwen 转文字
+detail = "original"         # DeepSeek 图片细节：low / high / original / auto
+provider = "openai"          # 使用 OpenAI 兼容的 /chat/completions 图片消息
+base_url = "http://127.0.0.1:11434/v1"  # 本地 Ollama，保持离线
+model = "qwen2.5vl:3b"
+api_key_env = "VISION_API_KEY"          # 本地接口通常留空
+process_profile = "0"                    # 优先捕获 AI 客户端，单开且无 profile 参数时使用唯一窗口
+process_name = "VRChat.exe"
+ffmpeg = ""                              # 留空时自动寻找 ffmpeg / imageio-ffmpeg
+max_width = 1280                         # 保留清晰度并减少上传和处理时间
+timeout_s = 60
+cache_s = 10                             # 同一场景的观察结果短期复用
+max_tokens = 450
+save_latest = false                       # 每轮覆盖保存 logs/vision/latest.jpg 供诊断
+keep_images = false
+output_dir = "logs/vision"
+
+[perception]
+log_dir = "~/AppData/LocalLow/VRChat/VRChat"
+poll_ms = 40               # 日志轮询间隔，直接决定感知延迟的下限
+start_at_end = true        # 启动时从文件末尾开始读
+
+[stt]
+enabled = true
+capture_mode = "process"  # 只监听目标游戏进程；单开时支持唯一的无 profile 客户端
+device = ""                # 留空使用当前默认扬声器的 WASAPI 回环
+process_profile = "0"      # Quick Launcher 中 AI 使用 --profile=0
+process_name = "VRChat.exe"
+process_sample_rate = 16000 # AI 进程捕获直接请求 SenseVoice 使用的采样率
+process_helper = "tools/ProcessAudioCapture/publish/process-audio-capture.exe"
+model = ".local/stt/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17/model.int8.onnx"
+tokens = ".local/stt/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17/tokens.txt"
+language = ""              # 自动识别中文、日语和英语
+simplify_chinese = true    # SenseVoice 识别为中文时统一转换为简体
+use_itn = true             # 输出标点和数字规范化
+sample_rate = 48000
+channels = 2
+block_ms = 40
+pre_roll_ms = 500
+min_speech_ms = 300       # 保留短答，只影响是否转写，不降低声纹匹配要求
+silence_ms = 1500          # 按真实采样时间计算，保留句中自然停顿
+max_utterance_s = 30
+vad_threshold = 0.018
+speaker_label = "环境音频"
+speaker_model = "" # 本地说话人识别，留空可关闭
+speaker_profiles = ".local/stt/speakers.json" # 已确认的称呼与声纹，仅保存在本机
+speaker_auto_enroll = false # 开启后 AI 可以在对话中征得本人确认，再登记声音
+cpu_threads = 4
+keep_audio = false         # 诊断时可选保留识别片段
+
+[llm]
+base_url = "https://api.deepseek.com/v1"
+api_key_env = "DEEPSEEK_API_KEY"
+model_main = "deepseek-flash"
+model_fast = "deepseek-flash"
+vision_model = "deepseek-flash"  # 官方支持图片输入；v4-pro 当前不支持视觉
+thinking = false                 # VRChat 实时对话关闭内部长思考，避免占满输出预算
+route_fast_under_chars = 14   # 输入短于这个长度就走快模型（TTFT 更低）
+temperature = 0.9
+max_tokens = 384           # 动作、字幕和完整语音稿共用的单次输出上限
+timeout_s = 25
+
+[latency]
+merge_window_ms = 600      # 游戏聊天合并窗口。控制台回车后直接处理
+voice_merge_window_ms = 0  # 语音已由 VAD 断句，不再额外等待固定合并窗口
+max_merge_inputs = 6
+turn_deadline_ms = 2500    # 首字预算。已收到补充时，提交旧稿前最多用剩余预算判断是否改口
+latency_log = "logs/latency.jsonl"
+
+[memory]
+photo_speaker = ""         # 填已登记的本人声纹称呼，允许语音明确要求保存画面和回忆普通照片。留空仅本机输入可用
+enabled = true
+allow_bai_edit = true          # AI 可修正自己的当前认知；受保护认知和原始经历不可改
+db_path = "memory/player.sqlite3"
+settings_dir = "settings"
+recent_turns = 100         # 用户可自行调整的近期对话窗口
+recall_turns = 8           # 另按当前话题检索更早的相关轮次
+recall_chars = 6000        # 长期记忆加入提示词的最大字符数
+reflection_soft_turns = 90 # 连续对话的整理阈值。换房或重启后也会整理上次的游戏短聊。设 0 关闭自动整理
+reflection_idle_s = 30     # 安静多久后开始反思；不是固定 90/100 的硬切分
+reflection_chunk_turns = 40 # 一次反思最多读取多少条经历，长段会顺序分块
+reflection_max_self_chars = 2400 # 单次自我叙述长度上限
+summary_chars = 4000       # 单次对话总结加入上下文的最大字符数
+summary_recall = 2         # 每次最多召回两条相关情节摘要
+summary_max_tokens = 1400  # 总结使用独立预算
+startup_pack_chars = 8000  # 启动恢复包最大字符数
+core_facts_chars = 6000    # 每轮始终携带的核心认知最大字符数
+
+[avatar]
+profile_file = "avatar_profiles/desktop.toml"  # 通用桌面输入
+# 下面这些参数名必须真实存在于你的 Avatar Animator 里，否则 VRChat 会忽略。
+thinking_param = "Thinking"
+emotion_params = { neutral = "EmoNeutral", happy = "EmoHappy", sad = "EmoSad", angry = "EmoAngry", surprised = "EmoSurprised", thinking = "EmoThinking" }
+gesture_params = { wave = "GestureWave", nod = "GestureNod", shake = "GestureShake", point = "GesturePoint", clap = "GestureClap" }
+head_horizontal_param = ""  # 可选；Avatar Animator 自定义 float 参数，例如 HeadTurnX
+head_vertical_param = ""    # 可选；Avatar Animator 自定义 float 参数，例如 HeadTurnY
+motion_tick_ms = 50         # 本地动作状态机刷新间隔
+motion_ramp_ms = 120        # 转头和移动的平滑过渡时间
+
+[safety]
+allow_move = true          # 桌面移动已启用，测试时可改为 false
+move_max_power = 0.6
+move_max_ms = 1500
+head_max_power = 0.8        # 转头/视线的最大幅度
+head_max_ms = 3000          # 单次转头/视线的最长保持时间
+torso_max_power = 0.8      # 胸部转动、前倾和腰部侧弯的幅度上限
+rate_per_min = 20          # 每分钟最多说多少句
+max_line_chars = 120
+banned_words = []
+dry_run = false            # true = 只打印 OSC，不真的发给 VRChat

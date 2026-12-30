@@ -1,0 +1,81 @@
+# Avatar action parameter contract.
+# Every non-empty value must be an Animator parameter on this Avatar.
+# Run `python tools/osc_probe.py` after enabling OSC if you need to inspect
+# which parameters your Avatar exposes.
+
+schema_version = 1
+name = "default"
+
+[parameters]
+# Leave a custom head parameter empty when the Avatar does not define it.
+# In that case the runtime falls back to VRChat /input/LookHorizontal and
+# /input/LookVertical.
+thinking = "Thinking"
+head_horizontal = ""
+head_vertical = ""
+torso_horizontal = ""
+torso_vertical = ""
+left_hand_pose = ""
+right_hand_pose = ""
+left_arm_pose = ""
+right_arm_pose = ""
+
+[skeleton]
+# Documentation and future Unity-adapter metadata. VRChat OSC does not send
+# these transform names directly; the Animator and IK use them internally.
+hips = "Hips"
+spine = "Spine"
+chest = "Chest"
+neck = "Neck"
+head = "Head"
+left_upper_arm = "Left Upper Arm"
+left_lower_arm = "Left Lower Arm"
+left_hand = "Left Hand"
+right_upper_arm = "Right Upper Arm"
+right_lower_arm = "Right Lower Arm"
+right_hand = "Right Hand"
+
+[capabilities]
+# Declare only the movements supported by this Avatar.
+head = true
+torso = false
+arms = false
+fingers = false
+face = false
+
+[hand_poses]
+relaxed = 0
+open = 1
+fist = 2
+point = 3
+pinch = 4
+wave = 5
+
+[arm_poses]
+neutral = 0
+reach = 1
+raise = 2
+point = 3
+
+[defaults]
+hand_pose = "relaxed"
+arm_pose = "neutral"
+
+[emotions]
+neutral = "EmoNeutral"
+happy = "EmoHappy"
+sad = "EmoSad"
+angry = "EmoAngry"
+surprised = "EmoSurprised"
+thinking = "EmoThinking"
+
+[gestures]
+wave = "GestureWave"
+nod = "GestureNod"
+shake = "GestureShake"
+point = "GesturePoint"
+clap = "GestureClap"
+
+[motion]
+tick_ms = 50
+ramp_ms = 120

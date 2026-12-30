@@ -1,0 +1,22 @@
+name = "VRChat Desktop"
+
+[parameters]
+thinking = ""
+
+[capabilities]
+head = true
+gaze = true
+torso = false
+arms = false
+fingers = false
+face = false
+
+[emotions]
+
+[gestures]
+
+[motion]
+# At 180 degrees per second a 50 ms control step spans nine degrees.
+tick_ms = 16
+# This desktop setup responded at 0.6, while 0.35 and 0.5 produced no visible yaw.
+look_horizontal_min_power = 0.6
