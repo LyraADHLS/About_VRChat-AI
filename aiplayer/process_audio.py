@@ -12,6 +12,8 @@ from typing import BinaryIO, Callable
 
 import psutil
 
+from .config import Language
+
 __all__ = [
     "ProcessAudioError",
     "ProcessAudioFormat",
@@ -36,6 +38,7 @@ class ProcessAudioFormat:
 
 def find_vrchat_pid(
     profile: str, process_name: str = "VRChat.exe", *, allow_single_unprofiled: bool = False,
+    language: Language = Language(),
 ) -> int:
     """Prefer the requested profile, with an optional single-client fallback."""
     wanted_profile = f"--profile={profile.strip()}"
@@ -67,37 +70,48 @@ def find_vrchat_pid(
         pid, arguments = clients[0]
         if arguments and not any(arg == "--profile" or arg.startswith("--profile=") for arg in arguments):
             return pid
-    raise ProcessAudioError(
-        f"没有找到带 {wanted_profile} 参数的 {process_name}"
-    )
+    raise ProcessAudioError(language.ui(f"没有找到带 {wanted_profile} 参数的 {process_name}",
+                                        f"Could not find {process_name} with {wanted_profile}."))
 
 
-def verify_vrchat_osc_target(host: str, port: int, profile: str, process_name: str) -> str | None:
+def verify_vrchat_osc_target(
+    host: str, port: int, profile: str, process_name: str, *, language: Language = Language(),
+) -> str | None:
     """Reject a different game profile, diagnose unavailable or redirected local OSC."""
     if host not in {"127.0.0.1", "localhost"}:
         return
+    ui = language.ui
     try:
         owners = {entry.pid for entry in psutil.net_connections(kind="udp4")
                   if entry.laddr and entry.laddr.port == port and entry.laddr.ip in {"0.0.0.0", "127.0.0.1"}}
     except (OSError, psutil.AccessDenied):
-        return f"无法核实本机 UDP {port} 的接收进程，未确认 OSC 连接。"
+        return ui(f"无法核实本机 UDP {port} 的接收进程，未确认 OSC 连接。",
+                  f"Could not verify which process is listening on UDP {port}.")
     if not owners:
-        return f"本机 UDP {port} 暂无接收进程。请用 AI 客户端开启 OSC 并核对端口，语音播放不代表动作或字幕已接通。"
+        return ui(f"本机 UDP {port} 暂无接收进程。请用 AI 客户端开启 OSC 并核对端口，语音播放不代表动作或字幕已接通。",
+                  f"Nothing is listening on UDP {port}. Enable OSC on the AI client and check its port. "
+                  "Speech can work even when captions and motion are disconnected.")
     game_pids = {process.info["pid"] for process in psutil.process_iter(["pid", "name"])
                  if (process.info.get("name") or "").casefold() == process_name.casefold()}
     other = owners - game_pids
     owners &= game_pids
     if not owners:
-        pids = "、".join(str(pid) for pid in other if pid is not None) or "未知"
-        return f"本机 UDP {port} 的接收进程不是 {process_name}（PID {pids}）。若未配置中转，请检查端口占用。"
+        pids = ui("、", ", ").join(str(pid) for pid in other if pid is not None) or ui("未知", "unknown")
+        return ui(f"本机 UDP {port} 的接收进程不是 {process_name}（PID {pids}）。若未配置中转，请检查端口占用。",
+                  f"Another application (PID {pids}) is listening on UDP {port}. "
+                  f"If you are not using a relay, check the port for {process_name}.")
     try:
         target = find_vrchat_pid(profile, process_name, allow_single_unprofiled=True)
     except ProcessAudioError:
         target = None
     if owners != {target}:
-        raise ProcessAudioError(f"本机 OSC {port} 正由其他 VRChat 客户端占用。请让 profile={profile} 使用 {port}，其余客户端使用不同端口。")
+        raise ProcessAudioError(ui(
+            f"本机 OSC {port} 正由其他 VRChat 客户端占用。请让 profile={profile} 使用 {port}，其余客户端使用不同端口。",
+            f"Cannot confirm that profile {profile} owns OSC port {port}. Give each VRChat client its own port.",
+        ))
     if other:
-        return f"本机 UDP {port} 有多个接收进程，无法确认 OSC 是否到达指定客户端。"
+        return ui(f"本机 UDP {port} 有多个接收进程，无法确认 OSC 是否到达指定客户端。",
+                  f"Several processes share UDP {port}. OSC delivery to the selected client is uncertain.")
     return None
 
 

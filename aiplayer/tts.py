@@ -28,7 +28,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Awaitable, Callable, TypeVar
 
-from .config import Tts
+from .config import Language, Tts
 
 _T = TypeVar("_T")
 
@@ -182,8 +182,11 @@ class TtsOutput:
         self,
         cfg: Tts,
         logger: Callable[[str], None] | None = None,
+        *,
+        language: Language | None = None,
     ) -> None:
         self.cfg = cfg
+        self._ui = (language or Language()).ui
         self._log = logger or (lambda _message: None)
         self._queue: queue.Queue[_TtsItem | None] = queue.Queue()
         self._condition = threading.Condition()
@@ -220,7 +223,7 @@ class TtsOutput:
             self._startup_until = time.monotonic() + 45
         if self._provider in {"openai-compatible", "openai_compatible"}:
             self._provider = "openai"
-        self._text_language = cfg.text_lang.strip().lower() or "auto"
+        self._text_language = (language.speech if language else cfg.text_lang).strip().lower() or "auto"
 
     @property
     def started(self) -> bool:
@@ -252,6 +255,7 @@ class TtsOutput:
             return True
         if not self.cfg.enabled:
             return False
+        ui = self._ui
         if self._provider == "edge":
             missing = [
                 name
@@ -260,34 +264,42 @@ class TtsOutput:
             ]
             if missing:
                 self._log(
-                    "[tts] Edge TTS 缺少可选依赖："
-                    f"{', '.join(missing)}；本次回退到 SAPI"
+                    ui(f"[tts] Edge TTS 缺少可选依赖：{', '.join(missing)}；本次回退到 SAPI",
+                       f"[tts] Missing Edge TTS dependencies ({', '.join(missing)}). Trying SAPI.")
                 )
                 self._provider = "sapi"
         if self._provider == "sapi":
             if os.name != "nt":
-                self._log("[tts] SAPI 仅支持 Windows，语音关闭")
+                self._log(ui("[tts] SAPI 仅支持 Windows，语音关闭", "[tts] SAPI requires Windows. Speech disabled."))
                 return False
             try:
                 voices = list_sapi_voices()
             except TTSError as exc:
-                self._log(f"[tts] {exc}，语音关闭")
+                self._log(ui(f"[tts] {exc}，语音关闭", f"[tts] Could not list Windows voices. Speech disabled. {exc}"))
                 return False
             if not voices:
-                self._log("[tts] 系统没有可用 SAPI 音色，语音关闭")
+                self._log(ui("[tts] 系统没有可用 SAPI 音色，语音关闭",
+                             "[tts] No SAPI voices found. Install a Windows speech voice and restart."))
                 return False
 
             selected = self.cfg.voice.strip()
             if selected and selected not in {item.get("name") for item in voices}:
-                self._log(f"[tts] 找不到音色 {selected!r}；改用系统默认音色")
+                self._log(ui(f"[tts] 找不到音色 {selected!r}，尝试自动选择", f"[tts] Voice {selected!r} unavailable. Trying automatic selection."))
                 selected = ""
+            if not selected and self._text_language == "en":
+                selected = next((v["name"] for v in voices if v.get("name") and
+                                 v.get("culture", "").lower().split("-")[0] == "en"), "")
+                if not selected:
+                    self._log(ui("[tts] 未找到英文 SAPI 音色。请安装英文语音并重启，当前仅显示字幕。",
+                                 "[tts] No English SAPI voice found. Install an English Windows voice and restart. Captions remain available."))
+                    return False
             self._selected_voice = selected
             detail = (
-                f"voice={selected or '系统默认'} rate={self.cfg.rate} "
+                f"voice={selected or ui('系统默认', 'system default')} rate={self.cfg.rate} "
                 f"volume={self.cfg.volume}"
             )
         elif self._provider == "edge":
-            selected = self.cfg.voice.strip() or _DEFAULT_EDGE_VOICE
+            selected = self.cfg.voice.strip() or ("en-US-JennyNeural" if self._text_language == "en" else _DEFAULT_EDGE_VOICE)
             self._selected_voice = selected
             detail = (
                 f"voice={selected} rate={self.cfg.rate} "
@@ -296,36 +308,36 @@ class TtsOutput:
         elif self._provider == "gpt-sovits":
             prompt_text = self.cfg.ref_text.strip()
             if not self.cfg.ref_audio.strip():
-                self._log("[tts] GPT-SoVITS 缺少 ref_audio，语音关闭")
+                self._log(self._ui("[tts] GPT-SoVITS 缺少 ref_audio，语音关闭", "[tts] Set ref_audio to enable GPT-SoVITS."))
                 return False
             ref_audio = self.cfg.ref_audio_path
             if not ref_audio.is_file():
                 self._log(
-                    f"[tts] GPT-SoVITS 参考音频不存在：{ref_audio}，语音关闭"
+                    ui(f"[tts] GPT-SoVITS 参考音频不存在：{ref_audio}，语音关闭",
+                       f"[tts] GPT-SoVITS reference file missing: {ref_audio}")
                 )
                 return False
             if not prompt_text:
-                self._log("[tts] GPT-SoVITS 缺少 ref_text，语音关闭")
+                self._log(self._ui("[tts] GPT-SoVITS 缺少 ref_text，语音关闭", "[tts] Set ref_text to enable GPT-SoVITS."))
                 return False
             self._selected_voice = self.cfg.voice.strip() or ref_audio.stem
             detail = (
                 f"voice={self._selected_voice} ref={ref_audio} "
-                f"default_text_lang={self.cfg.text_lang or 'auto'}"
+                f"default_text_lang={self._text_language}"
             )
         elif self._provider in _CLOUD_PROVIDERS:
             selected = self.cfg.voice.strip()
             if not selected:
                 self._log(
-                    f"[tts] provider={self._provider} 需要配置 voice，语音关闭"
+                    ui(f"[tts] provider={self._provider} 需要配置 voice，语音关闭",
+                       f"[tts] Set a voice to use {self._provider}.")
                 )
                 return False
             api_key, source = self.cfg.key_and_source()
             if not api_key:
-                self._log(
-                    f"[tts] 没有云端 TTS 密钥；设置环境变量 "
-                    f"{self.cfg.api_key_env or self._provider.upper() + '_API_KEY'}，"
-                    "或在 secret.toml 填 tts_api_key，语音关闭"
-                )
+                env = self.cfg.api_key_env or self._provider.upper() + "_API_KEY"
+                self._log(ui(f"[tts] 没有云端 TTS 密钥，设置环境变量 {env}，或在 secret.toml 填 tts_api_key，语音关闭",
+                             f"[tts] Missing key. Set {env} or provide tts_api_key in secret.toml."))
                 return False
             self._api_key = api_key
             self._selected_voice = selected
@@ -335,11 +347,11 @@ class TtsOutput:
                 f"key={source}"
             )
         else:
-            self._log(f"[tts] 暂不支持 provider={self.cfg.provider!r}，语音关闭")
+            self._log(self._ui(f"[tts] 暂不支持 provider={self.cfg.provider!r}，语音关闭", f"[tts] Unsupported provider {self.cfg.provider!r}."))
             return False
 
         if self._provider in _HTTP_PROVIDERS and importlib.util.find_spec("aiohttp") is None:
-            self._log("[tts] HTTP TTS 需要安装 requirements-tts.txt，语音关闭")
+            self._log(self._ui("[tts] HTTP TTS 需要安装 requirements-tts.txt，语音关闭", "[tts] Install requirements-tts.txt for HTTP speech."))
             return False
         self._started = True
         self._worker = threading.Thread(
@@ -348,11 +360,11 @@ class TtsOutput:
             daemon=True,
         )
         self._worker.start()
-        output_device = self.cfg.output_device.strip() or "系统默认"
+        output_device = self.cfg.output_device.strip() or ui("系统默认", "system default")
         self._log(
             f"[tts] provider={self._provider} {detail} "
             f"playback={self.cfg.playback}"
-            + (f" · 配置的输出设备：{output_device}" if self.cfg.playback else "")
+            + (ui(" · 配置的输出设备：", " · Output: ") + output_device if self.cfg.playback else "")
         )
         return True
 
@@ -548,7 +560,7 @@ class TtsOutput:
             try:
                 importlib.import_module("aiohttp")
             except ImportError as exc:
-                self._log(f"[tts] HTTP TTS 加载失败：{exc}")
+                self._log(self._ui(f"[tts] HTTP TTS 加载失败：{exc}", f"[tts] HTTP speech failed to load. {exc}"))
         while True:
             item = self._queue.get()
             if item is None:
@@ -572,7 +584,8 @@ class TtsOutput:
             tail_path: Path | None = None
             keep = keep_tail = False
             try:
-                self._log(f"[tts] 合成 lang={item.language} · {len(first) + len(tail)} 字")
+                self._log(self._ui(f"[tts] 合成 lang={item.language} · {len(first) + len(tail)} 字",
+                                   f"[tts] Synthesizing lang={item.language} · {len(first) + len(tail)} characters"))
                 if item.audio is not None:
                     started, audio, ready = item.audio.result()
                     if self._cancel.is_set():
@@ -611,14 +624,17 @@ class TtsOutput:
                         self.failure_stage = getattr(exc, "stage", "") or (
                             "playback" if wav_path is not None else "synthesis"
                         )
-                    self._log(f"[tts] 失败：{exc}")
+                    self._log(self._ui(f"[tts] 失败：{exc}", f"[tts] Failed. {exc}"))
             finally:
                 self.playback_level = 0.0
                 for path, save in ((wav_path, keep), (tail_path, keep_tail)):
                     self._discard_temporary(path, save)
                 if not self._cancel.is_set() and not self._last_error:
                     elapsed = int((time.monotonic() - started) * 1000)
-                    self._log(f"[tts] 完成 {elapsed}ms · 音频 {self.audio_seconds:.2f}s · 送往设备 {self.submitted_seconds:.2f}s")
+                    self._log(self._ui(
+                        f"[tts] 完成 {elapsed}ms · 音频 {self.audio_seconds:.2f}s · 送往设备 {self.submitted_seconds:.2f}s",
+                        f"[tts] Finished in {elapsed}ms · audio {self.audio_seconds:.2f}s · sent to device {self.submitted_seconds:.2f}s",
+                    ))
                 self._finish_item()
                 self._queue.task_done()
 
@@ -967,7 +983,7 @@ class TtsOutput:
                         if not isinstance(exc.os_error, ConnectionRefusedError) or time.monotonic() >= self._startup_until:
                             raise TTSError(f"TTS 请求失败：{exc}", stage="connection") from exc
                         if not waiting:
-                            self._log("[tts] 本地语音服务正在启动，首句等待连接")
+                            self._log(self._ui("[tts] 本地语音服务正在启动，首句等待连接", "[tts] Waiting for the local speech service to start."))
                             waiting = True
                         await asyncio.sleep(.5)
                 async with response:
@@ -1078,7 +1094,7 @@ class TtsOutput:
             )
         if not self._playback_device_logged:
             self._playback_device_logged = True
-            self._log(f"[tts] 播放设备：{speaker.name}")
+            self._log(self._ui(f"[tts] 播放设备：{speaker.name}", f"[tts] Playback device: {speaker.name}"))
         try:
             with wave.open(str(wav_path), "rb") as handle:
                 channels = handle.getnchannels()

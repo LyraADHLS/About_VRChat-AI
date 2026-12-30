@@ -416,18 +416,23 @@ DEMO_TTFT_MS = 700
 DEMO_PER_TOKEN_MS = 45
 
 
-def _demo_reply(user_text: str) -> str:
+def _demo_reply(user_text: str, language: str = "zh") -> str:
     text = user_text.strip()
     extra = ""
+    english = language == "en"
     if any(k in text for k in ("?", "？", "吗", "呢", "怎么", "为什么")):
-        emotion, body = "thinking", "嗯……这个我还真没想过。你让我再看一眼。"
+        emotion = "thinking"
+        body = "Hmm, let me take another look." if english else "嗯……这个我还真没想过。你让我再看一眼。"
         extra = " thinking=on"
     elif any(k in text.lower() for k in ("你好", "hi", "hello", "嗨", "在吗")):
-        emotion, body = "happy", "哦，你来了。我刚在看那边那个灯。"
+        emotion = "happy"
+        body = "Hey, you're here! I was looking at that light." if english else "哦，你来了。我刚在看那边那个灯。"
     elif any(k in text for k in ("走", "来", "这边", "跟我")):
-        emotion, body = "neutral", "行，我跟着你。别跑太快，我腿短。"
+        emotion = "neutral"
+        body = "Sure, I'll follow you." if english else "行，我跟着你。别跑太快，我腿短。"
     else:
-        emotion, body = "neutral", "听到了。你先说，我在听。"
+        emotion = "neutral"
+        body = "Go ahead, I'm listening." if english else "听到了。你先说，我在听。"
     return f"<<action=none emotion={emotion}{extra}>>\n{body}"
 
 
@@ -443,7 +448,9 @@ class DemoLLM:
         ttft_ms: int = DEMO_TTFT_MS,
         per_token_ms: int = DEMO_PER_TOKEN_MS,
         logger: Callable[[str], None] | None = None,
+        language: str = "zh",
     ) -> None:
+        self._language = language
         self._ttft = ttft_ms / 1000
         self._per_token = per_token_ms / 1000
         self._log = logger or (lambda _m: None)
@@ -480,7 +487,7 @@ class DemoLLM:
             await asyncio.sleep(self._ttft)
             yield reply
             return
-        reply = _demo_reply(user_text)
+        reply = _demo_reply(user_text, self._language)
         await asyncio.sleep(self._ttft)
         for index in range(0, len(reply), 3):
             if self._aborted:

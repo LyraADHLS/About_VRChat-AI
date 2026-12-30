@@ -15,6 +15,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from .config import Language
 from .turning import AngleTurn
 
 __all__ = ["TurnTrace", "PlaybackTrace", "LatencyLog", "percentile"]
@@ -221,16 +222,19 @@ class LatencyLog:
         except OSError:
             pass
 
-    def report(self, budget_ms: int | None = None) -> str:
+    def report(self, budget_ms: int | None = None, *, language: Language = Language()) -> str:
+        ui = language.ui
         records = list(self._recent)
         if not records:
-            return "还没有完成任何回合。"
+            return ui("还没有完成任何回合。", "No completed turns.")
         replies = [r for r in records if r["first_visible_ms"] is not None]
-        lines = [f"最近 {len(records)} 回合，显示回复 {len(replies)} 次"]
+        lines = [ui(f"最近 {len(records)} 回合，显示回复 {len(replies)} 次",
+                    f"Recent turns {len(records)}, visible replies {len(replies)}")]
         for key, label in (
-            ("ttft_ms", "TTFT"), ("first_visible_ms", "首字可见"),
-            ("input_to_visible_ms", "输入到字幕"), ("speech_rewrite_ms", "补写语音稿"),
-            ("tts_synthesis_ms", "语音合成"), ("total_ms", "回复处理总计"),
+            ("ttft_ms", "TTFT"), ("first_visible_ms", ui("首字可见", "First visible")),
+            ("input_to_visible_ms", ui("输入到字幕", "Input to caption")),
+            ("speech_rewrite_ms", ui("补写语音稿", "Speech rewrite")),
+            ("tts_synthesis_ms", ui("语音合成", "Synthesis")), ("total_ms", ui("回复处理总计", "Total")),
         ):
             values = [r[key] for r in replies if r.get(key) is not None]
             if not values:
@@ -241,5 +245,5 @@ class LatencyLog:
         firsts = [r["first_visible_ms"] for r in replies]
         if budget_ms and firsts:
             misses = sum(1 for value in firsts if value > budget_ms)
-            lines.append(f"超预算（>{budget_ms}ms）{misses}/{len(firsts)}")
+            lines.append(ui(f"超预算（>{budget_ms}ms）", f"Over {budget_ms}ms ") + f"{misses}/{len(firsts)}")
         return " | ".join(lines)

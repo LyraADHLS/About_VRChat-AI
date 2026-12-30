@@ -15,6 +15,8 @@ from itertools import combinations
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from .config import Language
+
 if TYPE_CHECKING:
     import numpy as np
 
@@ -76,16 +78,18 @@ class Speakers:
     def __init__(
         self, model: Path, profiles: Path, *, vad_threshold: float = 0.018,
         logger: Callable[[str], None] | None = None,
+        language: Language = Language(),
     ) -> None:
         import numpy as np
         from sherpa_onnx import SpeakerEmbeddingExtractor, SpeakerEmbeddingExtractorConfig
 
+        self._ui = language.ui
         self._np = np
         self._vad_threshold = vad_threshold
         config = SpeakerEmbeddingExtractorConfig(model=str(model), num_threads=1, provider="cpu")
         self._extractor = SpeakerEmbeddingExtractor(config)
         if self._extractor.dim <= 0:
-            raise ValueError("声纹模型无有效输出")
+            raise ValueError(self._ui("声纹模型无有效输出", "Speaker model returned invalid output."))
         self._model = model.name
         self._profiles = profiles
         self._log = logger
@@ -186,10 +190,13 @@ class Speakers:
                     try:
                         self._register(identity, voice.confirmed_name)
                     except (OSError, ValueError) as exc:
-                        (self._log or logging.getLogger(__name__).warning)(f"[speaker] 称呼仅在本次运行生效：{exc}")
+                        (self._log or logging.getLogger(__name__).warning)(
+                            self._ui("[speaker] 称呼仅在本次运行生效：", "[speaker] This name is temporary. ") + str(exc)
+                        )
                     else:
                         if self._log:
-                            self._log(f"[speaker] 声音 {identity} → {voice.confirmed_name}，已在本机登记")
+                            self._log(self._ui(f"[speaker] 声音 {identity} → {voice.confirmed_name}，已在本机登记",
+                                               f"[speaker] Voice {identity} → {voice.confirmed_name} · saved locally"))
                         return SpeakerLabel(voice.confirmed_name, registered=True)
             return self._label(identity)
 
@@ -334,20 +341,20 @@ class Speakers:
         """Bind a manual number or a confirmed in-session voice. Return whether saved."""
         name = " ".join(name.split())
         if not valid_speaker_name(name):
-            raise ValueError("请填写 1～40 个字符的称呼")
+            raise ValueError(self._ui("请填写 1～40 个字符的称呼", "Use a name of 1–40 characters without reserved symbols."))
         with self._lock:
             if session is not None and session != self._session:
-                raise ValueError("声音编号已过期")
+                raise ValueError(self._ui("声音编号已过期", "That voice number has expired."))
             voice = self._recent.get(number)
             if voice is None or (voice.samples < 2 and session is None):
-                raise ValueError("需要这个编号至少有两段清楚的发言，再绑定名字")
+                raise ValueError(self._ui("需要这个编号至少有两段清楚的发言，再绑定名字", "Wait for two clear samples from this voice before registering a name."))
             pending = [v.confirmed_name for n, v in self._recent.items() if v.confirmed_name and n != number]
             if any(item.casefold() == name.casefold() for item in (*self._named, *pending)):
-                raise ValueError("这个名字已有声纹，先删除旧绑定再重新登记")
+                raise ValueError(self._ui("这个名字已有声纹，先删除旧绑定再重新登记", "That name is registered. Remove its existing profile before replacing it."))
             if len(self._named) + len(pending) >= 32:
-                raise ValueError("本地声纹已达 32 个，先删除一项再登记")
+                raise ValueError(self._ui("本地声纹已达 32 个，先删除一项再登记", "The 32-profile limit has been reached. Remove a profile to register another."))
             if session is not None and voice.confirmed_name:
-                raise ValueError("该声音已经确认过称呼")
+                raise ValueError(self._ui("该声音已经确认过称呼", "This voice already has a confirmed name."))
             if voice.samples < 2:
                 voice.confirmed_name = name
                 return False
@@ -364,21 +371,21 @@ class Speakers:
         with self._lock:
             key = next((k for k in self._named if k.casefold() == name.strip().casefold()), None)
             if key is None:
-                raise ValueError("这个称呼还没有声纹，请先登记")
+                raise ValueError(self._ui("这个称呼还没有声纹，请先登记", "Register this name first."))
             vector = self._pooled_examples()
             if vector is None:
-                raise ValueError("请让同一人连续说三句不同的清楚发言，每句说满一秒后再补录")
+                raise ValueError(self._ui("请让同一人连续说三句不同的清楚发言，每句说满一秒后再补录", "Ask the same person to say three distinct sentences in a row, each lasting at least one second."))
             refs = self._named[key]
             score = float((refs @ vector).max())
             if score < _NEW_VOICE:
-                raise ValueError("和原声纹差异过大，没有补录")
+                raise ValueError(self._ui("和原声纹差异过大，没有补录", "The samples differ too much from the original voice. Nothing was added."))
             for other, known in self._named.items():
                 if other != key and (float((known @ vector).max()) >= score - _MATCH_MARGIN
                                      or any(float((known @ v).max()) >= _NAMED_MATCH for v in self._examples)):
-                    raise ValueError("与其他已登记的声音混淆，没有补录")
+                    raise ValueError(self._ui("与其他已登记的声音混淆，没有补录", "The samples also match another name. Nothing was added."))
             matches = [n for n, voice in self._recent.items() if float(voice.vector @ vector) >= _SESSION_MATCH]
             if len(matches) > 1 or any(self._recent[n].confirmed_name for n in matches):
-                raise ValueError("有其他待确认的声音，没有补录")
+                raise ValueError(self._ui("有其他待确认的声音，没有补录", "Another voice needs confirmation. Nothing was added."))
             self._save(self._named | {key: self._np.vstack((refs, vector))})
             for number in matches:
                 del self._recent[number]
@@ -392,7 +399,7 @@ class Speakers:
                     return
             updated = {key: value for key, value in self._named.items() if key.casefold() != name.casefold()}
             if len(updated) == len(self._named):
-                raise ValueError("这个称呼没有登记声纹")
+                raise ValueError(self._ui("这个称呼没有登记声纹", "No local voice profile for that name."))
             self._save(updated)
             self._room = {key: ref for key, ref in self._room.items() if key in updated}
             self._examples.clear()
@@ -421,13 +428,13 @@ class Speakers:
             return {}
         data = json.loads(self._profiles.read_text(encoding="utf-8"))
         if data.get("model") != self._model:
-            raise ValueError("声纹登记文件与当前模型不匹配")
+            raise ValueError(self._ui("声纹登记文件与当前模型不匹配", "The saved profiles use a different speaker model."))
         named = {}
         for name, primary in data["speakers"].items():
             values = [primary, *data.get("additional", {}).get(name, [])]
             refs = [self._normalize(v) for v in values]
             if any(v is None for v in refs):
-                raise ValueError(f"{name} 的声纹数据无效")
+                raise ValueError(self._ui(f"{name} 的声纹数据无效", f"Invalid voice profile for {name}."))
             named[name] = self._np.stack(refs)
         return named
 

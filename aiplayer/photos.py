@@ -9,6 +9,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
 
+from .config import Language
 from .memory_store import MemoryStore, Photo, _recall_score
 from .scene_match import match_scene, scene_key
 from .vision import VisionError, portrait_region
@@ -27,6 +28,10 @@ _REQUEST = re.compile(
     rf"(?:请|麻烦)?你?(?:现在)?(?:帮我|给我|替我)?(?:(?:把|将)?{_SUBJECT}(?:给我|帮我)?{_SAVE}|{_SAVE}{_SUBJECT}"
     r"|拍照|(?:拍|留)一?[张个](?:合照|照片|照|相)|截一?[张个]图)(?:吧|呀|啊|哦|啦|一下)?"
 )
+_EN_REQUEST = re.compile(
+    r"(?:please\s+)?(?:save\s+(?:this\s+(?:scene|photo|screenshot)|(?P<previous>the\s+previous\s+screenshot))"
+    r"|take\s+a\s+(?:photo|screenshot))[.!]?", re.I,
+)
 _NOT_A_REQUEST = re.compile(
     r'[“”「」『』"《》？?]|不要|(?<!特)别|不用|不想|先不|取消|算了|开玩笑|什么意思'
 )
@@ -34,8 +39,17 @@ _NOT_NOW = re.compile(r"如果|假如|假设|要是|等会|等一下|待会|以�
 _PHOTO_WORDS = re.compile(r"照片|合照|截图|图片|一幕|一刻|[这那]一?张|[今昨前]天|帮我|给我|记住|记下来|保存|拍照")
 
 
-def save_request(text: str, names: tuple[str, ...] = ()) -> str:
+def save_request(text: str, names: tuple[str, ...] = (), *, language: str = "zh") -> str:
     """Return the requested frame, or nothing for questions, quotes and negations."""
+    if language == "en":
+        # Require a complete imperative. Quoting a command cannot authorize a save.
+        command = text.strip()
+        for name in names:
+            if name and command[:len(name)].casefold() == name.casefold() and command[len(name):].startswith((" ", ",", ":")):
+                command = command[len(name):].lstrip(" ,:")
+                break
+        if match := _EN_REQUEST.fullmatch(command):
+            return "previous" if match["previous"] else "current"
     text = re.sub(r"\s+", "", text)
     if _NOT_A_REQUEST.search(text):
         return ""
@@ -65,8 +79,10 @@ class PhotoAlbum:
         self, store: MemoryStore | None, *,
         describe: Callable[[bytes, bool], Awaitable[str]] | None = None,
         log: Callable[[str], None] | None = None,
+        language: Language = Language(),
     ):
         self._store = store
+        self._ui = language.ui
         self._describe = describe
         self._log = log or (lambda _: None)
         self._captions: dict[int, asyncio.Task] = {}
@@ -250,9 +266,10 @@ class PhotoAlbum:
                 raise ValueError("没有可用的照片描述")
             if await asyncio.to_thread(self._store.describe_photo, photo.id, description) and photo.id in self.index:
                 self.index[photo.id] = replace(self.index[photo.id], description=description)
-                self._log(f"[photo] #{photo.id} 已配描述 · {description}")
+                self._log(f"[photo] #{photo.id} " + self._ui("已配描述", "Caption added") + f" · {description}")
         except Exception as exc:
-            self._log(f"[photo] #{photo.id} 图片与备注已保留，描述未完成（{type(exc).__name__}）")
+            self._log(f"[photo] #{photo.id} " + self._ui("图片与备注已保留，描述未完成", "Photo and note saved, caption unavailable")
+                      + f" ({type(exc).__name__})")
         finally:
             self._captions.pop(photo.id, None)
 
@@ -262,8 +279,9 @@ class PhotoAlbum:
 
     async def command(self, text: str) -> str:
         """Only the local console calls this. No model-supplied paths or writes."""
+        ui = self._ui
         if not self._store:
-            return "本地长期记忆未启用，无法管理照片"
+            return ui("本地长期记忆未启用，无法管理照片", "Enable local memory to manage photos.")
         parts = text.split(maxsplit=2)
         action = parts[1].casefold() if len(parts) > 1 else "list"
         arg = parts[2] if len(parts) > 2 else ""
@@ -272,34 +290,40 @@ class PhotoAlbum:
             for p in self.index.values():
                 status = ""
                 if not p.description:
-                    status = " [正在配描述]" if p.id in self._captions else " [暂无描述]"
-                rows.append(f"#{p.id}  {p.captured_at}  {'[自身外观] ' if p.avatar_id else ''}{p.caption}{status}")
-            return f"当前 Avatar · {self.avatar_name or '未确认'}\n" + ("\n".join(rows) or "尚未保存照片")
+                    status = ui(" [正在配描述]", " [caption pending]") if p.id in self._captions else ui(" [暂无描述]", " [no caption]")
+                portrait = ui("[自身外观] ", "[portrait] ") if p.avatar_id else ""
+                rows.append(f"#{p.id}  {p.captured_at}  {portrait}{p.caption}{status}")
+            heading = ui("当前 Avatar", "Current avatar") + " · " + (self.avatar_name or ui("未确认", "unknown"))
+            return heading + "\n" + ("\n".join(rows) or ui("尚未保存照片", "No saved photos."))
         try:
             if action == "forget" and arg.isascii() and arg.isdecimal() and len(arg) <= 18:
                 number = int(arg)
                 if not await asyncio.to_thread(self._store.forget_photo, number):
-                    return "没有这个照片编号"
+                    return ui("没有这个照片编号", "Photo ID not found.")
                 self.index.pop(number, None)
                 self._seen_here.discard(number)
                 if job := self._captions.pop(number, None):
                     job.cancel()
                 if self.last_viewed == number:
                     self.last_viewed = None
-                return f"已删除照片 #{number}"
+                return ui(f"已删除照片 #{number}", f"Deleted photo #{number}.")
             if action not in {"save", "self"} or not arg:
-                return ("用法 /photo list、/photo save 说明、/photo self 左,上,右,下 外观说明、"
-                        "/photo ask 编号 问题、/photo forget 编号")
+                return ui("用法 /photo list、/photo save 说明、/photo self 左,上,右,下 外观说明、"
+                          "/photo ask 编号 问题、/photo forget 编号",
+                          "Use /photo list, /photo save NOTE, /photo self LEFT,TOP,RIGHT,BOTTOM NOTE, "
+                          "/photo ask ID QUESTION or /photo forget ID.")
             frame = self.frame
             if frame is None:
-                return "当前还没有可保存的画面，先让 AI 看一眼"
+                return ui("当前还没有可保存的画面，先让 AI 看一眼", "Ask the AI to look at the scene first.")
             if action == "self":
                 if not self.avatar_id or frame.avatar_id != self.avatar_id:
-                    return "拍摄时的 Avatar 与当前形象无法核对，请确认后重新看一眼"
+                    return ui("拍摄时的 Avatar 与当前形象无法核对，请确认后重新看一眼",
+                              "Cannot confirm the avatar in that frame. Check the current avatar and look again.")
                 region, _, arg = arg.partition(" ")
                 image = await asyncio.to_thread(portrait_region, frame.jpeg, region)
                 frame = replace(frame, jpeg=image)
             photo = await self.save(frame, arg, portrait=action == "self")
-            return f"已保存照片 #{photo.id} · {photo.title} · 拍摄于 {photo.captured_at}"
+            return ui(f"已保存照片 #{photo.id} · {photo.title} · 拍摄于 {photo.captured_at}",
+                      f"Saved photo #{photo.id} · {photo.title} · captured {photo.captured_at}")
         except (ValueError, OSError, VisionError, sqlite3.Error) as exc:
-            return f"照片操作失败，{exc}"
+            return ui(f"照片操作失败，{exc}", f"Photo command failed. {exc}")

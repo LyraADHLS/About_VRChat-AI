@@ -645,6 +645,11 @@ def build_system(
     if memory_resume.strip():
         parts.append(memory_resume.strip())
     parts.append(persona)
+    if display_language == "en":
+        parts.append(
+            "Write the visible reply in natural spoken English, even when internal notes are in Chinese. "
+            "Keep names and control markers intact. Follow the speech language separately if requested."
+        )
     return "\n\n".join(parts)
 
 

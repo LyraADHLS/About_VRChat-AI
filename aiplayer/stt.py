@@ -16,7 +16,7 @@ from math import gcd
 from pathlib import Path
 from typing import Callable
 
-from .config import Stt
+from .config import Language, Stt
 from .speakers import SpeakerLabel, Speakers
 
 __all__ = [
@@ -73,8 +73,10 @@ class SttListener:
         *,
         output_dir: Path,
         logger: Callable[[str], None] | None = None,
+        language: Language = Language(),
     ) -> None:
         self.cfg = cfg
+        self._language = language
         self.output_dir = output_dir
         self._log = logger or (lambda _message: None)
         self._stop = threading.Event()
@@ -160,7 +162,7 @@ class SttListener:
             import numpy as np
             import sherpa_onnx
         except ImportError as exc:
-            self._log(f"[stt] 缺少依赖：{exc}")
+            self._log(self._language.ui("[stt] 缺少依赖：", "[stt] Missing dependency: ") + str(exc))
             self._started = False
             return
 
@@ -168,10 +170,10 @@ class SttListener:
             model_path = self.cfg.model_path
             tokens_path = self.cfg.tokens_path
             if not model_path.is_file():
-                raise STTError(f"SenseVoice 模型不存在：{model_path}")
+                raise STTError(self._language.ui("SenseVoice 模型不存在：", "SenseVoice model missing: ") + str(model_path))
             if not tokens_path.is_file():
-                raise STTError(f"SenseVoice tokens 不存在：{tokens_path}")
-            self._log(f"[stt] 加载 SenseVoice：{model_path}")
+                raise STTError(self._language.ui("SenseVoice tokens 不存在：", "SenseVoice tokens missing: ") + str(tokens_path))
+            self._log(self._language.ui("[stt] 加载 SenseVoice：", "[stt] Loading SenseVoice: ") + str(model_path))
             model = sherpa_onnx.OfflineRecognizer.from_sense_voice(
                 model=str(model_path),
                 tokens=str(tokens_path),
@@ -183,7 +185,7 @@ class SttListener:
             process_only = (self.cfg.capture_mode.strip().lower() or "process") == "process"
             microphone = None if process_only else self._open_capture()
         except Exception as exc:
-            self._log(f"[stt] 初始化失败：{exc}")
+            self._log(self._language.ui("[stt] 初始化失败：", "[stt] Failed to start: ") + str(exc))
             if self._process_source is not None:
                 self._process_source.close()
                 self._process_source = None
@@ -196,11 +198,11 @@ class SttListener:
                     raise FileNotFoundError(self.cfg.speaker_model_path)
                 self.speakers = Speakers(
                     self.cfg.speaker_model_path, self.cfg.speaker_profiles_path,
-                    vad_threshold=self.cfg.vad_threshold, logger=self._log,
+                    vad_threshold=self.cfg.vad_threshold, logger=self._log, language=self._language,
                 )
-                self._log("[speaker] 本地说话人识别已启用")
+                self._log(self._language.ui("[speaker] 本地说话人识别已启用", "[speaker] Local speaker recognition enabled"))
             except Exception as exc:
-                self._log(f"[speaker] 无法启用，继续正常转写：{exc}")
+                self._log(self._language.ui("[speaker] 无法启用，继续正常转写：", "[speaker] Transcribing without speaker recognition: ") + str(exc))
 
         last_error = 0.0
 
@@ -241,28 +243,26 @@ class SttListener:
                         if room != self._room or self._stop.is_set():
                             continue
                         note = self.speakers.unidentified_reason if self.speakers and speaker is None else ""
-                        self._log(
-                            f"[stt] 转写完成 {elapsed_ms}ms "
-                            f"({audio_seconds:.1f}s 音频)" + (f"，声纹未定（{note}）" if note else "")
-                        )
+                        self._log(self._language.ui(
+                            f"[stt] 转写完成 {elapsed_ms}ms ({audio_seconds:.1f}s 音频)" + (f"，声纹未定（{note}）" if note else ""),
+                            f"[stt] Transcribed {audio_seconds:.1f}s in {elapsed_ms}ms" + (" (unknown speaker)" if note else ""),
+                        ))
                         if self._loop is None:
                             self._deliver(room, text, language, speaker)
                         else:
                             self._loop.call_soon_threadsafe(self._deliver, room, text, language, speaker)
                     else:
-                        self._log(
-                            f"[stt] 未识别或已过滤 {elapsed_ms}ms "
-                            f"({audio_seconds:.1f}s 音频)"
-                        )
+                        self._log(self._language.ui(f"[stt] 未识别或已过滤 {elapsed_ms}ms ({audio_seconds:.1f}s 音频)",
+                                           f"[stt] No transcript for {audio_seconds:.1f}s ({elapsed_ms}ms)"))
                 except Exception as exc:
                     now = time.monotonic()
                     if now - last_error > 5:
-                        self._log(f"[stt] 识别失败：{exc}")
+                        self._log(self._language.ui("[stt] 识别失败：", "[stt] Transcription failed: ") + str(exc))
                         last_error = now
                 finally:
                     self._transcribing = False
         except Exception as exc:
-            self._log(f"[stt] 转写停止：{exc}")
+            self._log(self._language.ui("[stt] 转写停止：", "[stt] Transcription stopped. ") + str(exc))
         finally:
             if self._capture_thread is not None:
                 self._capture_thread.join(timeout=3)
@@ -275,7 +275,8 @@ class SttListener:
             except Exception as exc:
                 now = time.monotonic()
                 if now - self._speaker_error_at >= 5:
-                    self._log(f"[speaker] 本段识别失败，继续转写，下段重试：{exc}")
+                    self._log(self._language.ui("[speaker] 本段识别失败，继续转写，下段重试：",
+                                                "[speaker] Match failed. Retrying next segment. ") + str(exc))
                     self._speaker_error_at = now
         return None
 
@@ -288,8 +289,8 @@ class SttListener:
                 self._open_process_capture()
             except Exception as exc:
                 if mode == "process":
-                    raise STTError(f"只监听游戏进程，语音输入未启动：{exc}") from exc
-                self._log(f"[stt] 进程音频不可用，回退系统回环：{exc}")
+                    raise STTError(self._language.ui("只监听游戏进程，语音输入未启动：", "Game capture unavailable. ") + str(exc)) from exc
+                self._log(self._language.ui("[stt] 进程音频不可用，回退系统回环：", "[stt] Using system loopback. ") + str(exc))
             else:
                 return None
 
@@ -298,8 +299,8 @@ class SttListener:
         speaker, microphone = self._resolve_loopback(sc)
         self._capture_sample_rate = max(8000, int(self.cfg.sample_rate))
         self._log(
-            f"[stt] 正在监听整个播放设备：{speaker.name} "
-            f"（VAD={self.cfg.vad_threshold:g}）"
+            self._language.ui("[stt] 正在监听整个播放设备：", "[stt] Capturing the entire playback device: ")
+            + f"{speaker.name} (VAD={self.cfg.vad_threshold:g})"
         )
         return microphone
 
@@ -308,7 +309,7 @@ class SttListener:
 
         pid = find_vrchat_pid(
             self.cfg.process_profile, self.cfg.process_name,
-            allow_single_unprofiled=True,
+            allow_single_unprofiled=True, language=self._language,
         )
         source = ProcessLoopbackSource(
             self.cfg.process_helper_path, pid,
@@ -323,9 +324,10 @@ class SttListener:
         self._process_format = audio_format
         self._capture_sample_rate = audio_format.sample_rate
         self._log(
-            f"[stt] 正在监听进程：{self.cfg.process_name} pid={pid} "
+            self._language.ui("[stt] 正在监听进程：", "[stt] Listening to ")
+            + f"{self.cfg.process_name} pid={pid} "
             f"format={audio_format.sample_rate}Hz/{audio_format.channels}ch/"
-            f"{audio_format.bits_per_sample}bit （VAD={self.cfg.vad_threshold:g}）"
+            f"{audio_format.bits_per_sample}bit (VAD={self.cfg.vad_threshold:g})"
         )
 
     def _capture_loop(self, microphone, np) -> None:
@@ -345,7 +347,7 @@ class SttListener:
                         self._capture_sample_rate,
                     )
         except Exception as exc:
-            self._log(f"[stt] 录音停止：{exc}")
+            self._log(self._language.ui("[stt] 录音停止：", "[stt] Capture stopped. ") + str(exc))
         finally:
             self._close_segment_queue()
 
@@ -371,7 +373,7 @@ class SttListener:
                 if self._stop.is_set():
                     break
                 if message != previous_error:
-                    self._log(f"[stt] {message}，等待重新连接游戏进程")
+                    self._log(f"[stt] {message}" + self._language.ui("，等待重新连接游戏进程", " Waiting to reconnect to the game."))
                     previous_error = message
                 self._stop.wait(2.0)
         finally:

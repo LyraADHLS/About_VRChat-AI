@@ -22,7 +22,7 @@ from pathlib import Path
 
 from .audio_monitor import ProcessPlaybackMonitor
 from .brain import ChatClient, DemoLLM, LLMError
-from .config import load_config
+from .config import Language, load_config
 from .logtail import newest_log
 from .osc import VRChatOSC
 from .process_audio import ProcessAudioError, verify_vrchat_osc_target
@@ -57,8 +57,9 @@ def _console_line() -> asyncio.Future[str]:
 
 
 async def _chat_input(player: Player, log: Callable[[str], None]) -> None:
+    ui = player.cfg.language.ui
     while True:
-        print("你：", end="", flush=True)
+        print(ui("你：", "You> "), end="", flush=True)
         line = await _console_line()
         if not line:
             return
@@ -106,17 +107,23 @@ def _record_windows_console_close(player: Player):
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(prog="aiplayer", description="VRChat AI 玩家骨架")
-    parser.add_argument("--config", default=None, help="配置文件路径，默认先找 config.local.toml，再找 config.toml")
-    parser.add_argument("--avatar-profile", help="本次启动使用的 Avatar 配置，相对路径以配置文件目录为准")
-    parser.add_argument("--demo", action="store_true", help="模拟对话，不读取或写入长期记忆，不调用反思模型")
-    parser.add_argument("--dry-run", action="store_true", help="只打印 OSC，不真的发给 VRChat")
-    parser.add_argument("--say", action="append", default=[], help="启动后注入一句输入，可重复")
-    parser.add_argument("--exit-after-turns", type=int, default=None, help="跑完 N 个回合就退出")
-    parser.add_argument("--exit-after-seconds", type=float, default=None, help="跑 N 秒就退出")
-    parser.add_argument("--probe", action="store_true", help="只检查配置和日志路径，不启动")
-    parser.add_argument("--tts-test", metavar="TEXT", help="只合成并播放一句测试语音")
-    parser.add_argument("--list-tts-voices", action="store_true", help="列出系统 SAPI 音色")
+    # The English shortcuts set a process-local default. Explicit flags still win.
+    default = "en" if os.environ.get("VRC_AI_LANG") == "en" else None
+    preview = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    preview.add_argument("--display-lang", default=default)
+    display, _ = preview.parse_known_args(argv)
+    ui = Language(display=display.display_lang or "zh").ui
+    parser = argparse.ArgumentParser(prog="aiplayer", description=ui("VRChat AI 玩家骨架", "VRChat AI player"))
+    parser.add_argument("--config", default=None, help=ui("配置文件路径，默认先找 config.local.toml，再找 config.toml", "Config path. Defaults to config.local.toml, then config.toml."))
+    parser.add_argument("--avatar-profile", help=ui("本次启动使用的 Avatar 配置，相对路径以配置文件目录为准", "Avatar profile relative to the config file."))
+    parser.add_argument("--demo", action="store_true", help=ui("模拟对话，不读取或写入长期记忆，不调用反思模型", "Use scripted replies and disable long-term memory."))
+    parser.add_argument("--dry-run", action="store_true", help=ui("只打印 OSC，不真的发给 VRChat", "Log OSC messages without sending them."))
+    parser.add_argument("--say", action="append", default=[], help=ui("启动后注入一句输入，可重复", "Queue a message at startup. May be repeated."))
+    parser.add_argument("--exit-after-turns", type=int, default=None, help=ui("跑完 N 个回合就退出", "Exit after N turns."))
+    parser.add_argument("--exit-after-seconds", type=float, default=None, help=ui("跑 N 秒就退出", "Exit after N seconds."))
+    parser.add_argument("--probe", action="store_true", help=ui("只检查配置和日志路径，不启动", "Check settings and the client log path, then exit."))
+    parser.add_argument("--tts-test", metavar="TEXT", help=ui("只合成并播放一句测试语音", "Synthesize one test line and exit."))
+    parser.add_argument("--list-tts-voices", action="store_true", help=ui("列出系统 SAPI 音色", "List installed Windows SAPI voices."))
     parser.add_argument(
         "--tts-provider",
         choices=(
@@ -127,51 +134,53 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "openai-compatible",
             "openai_compatible",
         ),
-        help="本次运行临时覆盖 TTS provider",
+        help=ui("本次运行临时覆盖 TTS provider", "Override the speech provider for this run."),
     )
-    parser.add_argument("--tts-voice", metavar="VOICE", help="本次运行临时覆盖 TTS 音色")
+    parser.add_argument("--tts-voice", metavar="VOICE", help=ui("本次运行临时覆盖 TTS 音色", "Override the voice for this run."))
     parser.add_argument(
         "--display-lang",
+        default=default,
         choices=("zh", "ja", "en"),
-        help="本次运行临时覆盖聊天气泡语言",
+        help=ui("本次运行临时覆盖聊天气泡语言", "Set chatbox language and console language for this run."),
     )
     parser.add_argument(
         "--speech-lang",
+        default=default,
         choices=("zh", "ja", "en"),
-        help="本次运行临时覆盖语音语言",
+        help=ui("本次运行临时覆盖语音语言", "Set spoken language for this run."),
     )
-    parser.add_argument("--chat", action="store_true", help="在控制台持续输入文字并对话")
-    parser.add_argument("--game-events", action="store_true", help="控制台聊天时也接收所选 VRChat 客户端的现场事件")
-    parser.add_argument("--no-tts", action="store_true", help="本次运行关闭语音输出")
-    parser.add_argument("--stt", action="store_true", help="强制开启 VRChat 语音输入")
-    parser.add_argument("--no-stt", action="store_true", help="本次运行关闭语音输入")
-    parser.add_argument("--no-vision", action="store_true", help="本次运行关闭按需视觉")
+    parser.add_argument("--chat", action="store_true", help=ui("在控制台持续输入文字并对话", "Chat from the terminal."))
+    parser.add_argument("--game-events", action="store_true", help=ui("控制台聊天时也接收所选 VRChat 客户端的现场事件", "Also read game events during terminal chat."))
+    parser.add_argument("--no-tts", action="store_true", help=ui("本次运行关闭语音输出", "Disable speech output."))
+    parser.add_argument("--stt", action="store_true", help=ui("强制开启 VRChat 语音输入", "Enable VRChat speech recognition."))
+    parser.add_argument("--no-stt", action="store_true", help=ui("本次运行关闭语音输入", "Disable speech recognition."))
+    parser.add_argument("--no-vision", action="store_true", help=ui("本次运行关闭按需视觉", "Disable on-demand vision."))
     parser.add_argument(
         "--vision-test",
         nargs="?",
         const="",
         metavar="IMAGE",
-        help="测试本地视觉模型；可指定图片，留空则捕获 VRChat 窗口",
+        help=ui("测试本地视觉模型；可指定图片，留空则捕获 VRChat 窗口", "Test vision on a file or capture the VRChat window."),
     )
     parser.add_argument(
         "--vision-question",
-        default="请描述画面里的人物、动作和明显物体。",
-        help="配合 --vision-test 的视觉问题",
+        default=None,
+        help=ui("配合 --vision-test 的视觉问题", "Question to use with --vision-test."),
     )
     parser.add_argument(
         "--vision-backend",
         choices=("deepseek", "local"),
         default="deepseek",
-        help="--vision-test 使用主模型视觉或本地 Qwen",
+        help=ui("--vision-test 使用主模型视觉或本地 Qwen", "Vision backend for --vision-test."),
     )
     parser.add_argument(
         "--vision-pid",
         type=int,
         default=None,
-        help="测试窗口捕获时指定 Windows PID",
+        help=ui("测试窗口捕获时指定 Windows PID", "Windows process ID for capture tests."),
     )
-    parser.add_argument("--quiet", action="store_true", help="少打日志")
-    parser.add_argument("--verbose-actions", action="store_true", help="显示身体动作和空闲判断的详细日志")
+    parser.add_argument("--quiet", action="store_true", help=ui("少打日志", "Reduce console output."))
+    parser.add_argument("--verbose-actions", action="store_true", help=ui("显示身体动作和空闲判断的详细日志", "Show motion and idle decisions."))
     parser.add_argument(
         "--local-tts",
         action="store_true",
@@ -205,6 +214,9 @@ def main(argv: list[str] | None = None) -> int:
                 speech=args.speech_lang or cfg.language.speech,
             ),
         )
+    ui = cfg.language.ui
+    if args.vision_question is None:
+        args.vision_question = ui("请描述画面里的人物、动作和明显物体。", "Describe visible people, actions and objects in the scene.")
     if args.dry_run:
         cfg = dataclasses.replace(cfg, safety=dataclasses.replace(cfg.safety, dry_run=True))
     if args.no_tts:
@@ -268,6 +280,8 @@ def main(argv: list[str] | None = None) -> int:
                     "[tts] provider",
                     "[tts] 合成",
                     "[tts] 完成",
+                    "[tts] Synthesizing ",
+                    "[tts] Finished in ",
                 )
             ):
                 return
@@ -280,7 +294,7 @@ def main(argv: list[str] | None = None) -> int:
             log(str(exc))
             return 1
         if not voices:
-            log("[tts] 没有可用 SAPI 音色")
+            log(ui("[tts] 没有可用 SAPI 音色", "[tts] No SAPI voices installed."))
             return 1
         for item in voices:
             log(
@@ -314,7 +328,7 @@ def main(argv: list[str] | None = None) -> int:
                         image = image_path.read_bytes()
                     except OSError as exc:
                         raise VisionError(
-                            f"无法读取测试图片：{image_path}"
+                            ui("无法读取测试图片：", "Cannot open test image: ") + str(image_path)
                         ) from exc
                 else:
                     image = vision.capture_image(pid=args.vision_pid)
@@ -323,8 +337,8 @@ def main(argv: list[str] | None = None) -> int:
                     {
                         "role": "system",
                         "content": (
-                            "直接观察用户附带的 VRChat 截图并回答。"
-                            "只报告图片中明确可见的事实，不猜测名字或身份。"
+                            ui("直接观察用户附带的 VRChat 截图并回答。", "Answer in English based on the VRChat screenshot. ")
+                            + ui("只报告图片中明确可见的事实，不猜测名字或身份。", "Only report visible facts. Do not infer names or identities.")
                         ),
                     },
                     {
@@ -357,7 +371,7 @@ def main(argv: list[str] | None = None) -> int:
 
                 result = asyncio.run(direct_vision())
         except (VisionError, LLMError) as exc:
-            log(f"[vision] 测试失败：{exc}")
+            log(ui("[vision] 测试失败：", "[vision] Test failed: ") + str(exc))
             return 1
         print(result, flush=True)
         return 0
@@ -367,7 +381,7 @@ def main(argv: list[str] | None = None) -> int:
             cfg,
             tts=dataclasses.replace(cfg.tts, enabled=True),
         )
-        output = TtsOutput(test_cfg.tts, log)
+        output = TtsOutput(test_cfg.tts, log, language=test_cfg.language)
         if not output.start():
             return 1
         output.set_text_language(test_cfg.language.speech)
@@ -376,93 +390,83 @@ def main(argv: list[str] | None = None) -> int:
         error = output.last_error
         output.close()
         if not ok:
-            log("[tts] 测试超时")
+            log(ui("[tts] 测试超时", "[tts] Test timed out."))
             return 1
         if error:
-            log(f"[tts] 测试失败：{error}")
+            log(ui("[tts] 测试失败：", "[tts] Test failed: ") + str(error))
             return 1
         return 0
 
     log_file = newest_log(cfg.perception.log_path, None if cfg.safety.dry_run else cfg.stt.process_profile)
-    log(f"[config] 来源：{cfg.source or '内置默认值'}")
+
+    def setting(label: str, value: object) -> None:
+        log(f"[config] {label}{ui('：', ': ')}{value}")
+
+    def state(enabled: bool) -> str:
+        return ui("开启", "on") if enabled else ui("关闭", "off")
+
+    def calibration(model: object) -> str:
+        return ui("已加载", "loaded") if model else ui("未加载", "missing")
+
+    setting(ui("来源", "Config"), cfg.source or ui("内置默认值", "built-in defaults"))
     avatar = cfg.avatar
     left = len(avatar.body_axes.get("left_fingers", ()))
     right = len(avatar.body_axes.get("right_fingers", ()))
-    log(f"[config] Avatar：{Path(avatar.profile_file).name or '默认'} · 手指左 {left} 轴 / 右 {right} 轴"
-        f" · 手臂标定{'已加载' if avatar.arm_model else '未加载'}"
-        f" · 手指标定{'已加载' if avatar.finger_model else '未加载'}")
+    setting("Avatar", (Path(avatar.profile_file).name or ui("默认", "default"))
+            + ui(f" · 手指左 {left} 轴 / 右 {right} 轴", f" · finger axes L {left} / R {right}")
+            + ui(" · 手臂标定", " · arm calibration ") + calibration(avatar.arm_model)
+            + ui(" · 手指标定", " · finger calibration ") + calibration(avatar.finger_model))
     if avatar.arm_model:
         log(f"[config] {avatar.arm_model.reach_summary}")
-    log(
-        f"[config] 日志目录：{cfg.perception.log_path}"
-        f" → {log_file.name if log_file else '（没有找到 output_log_*.txt）'}"
-    )
-    log(
-        f"[config] OSC：发送 {cfg.osc.host}:{cfg.osc.send_port}"
-        f"{'（dry-run，不真发）' if cfg.safety.dry_run else ''}"
-        f" · 听觉注意力：角色自主判断 · 角色名：{cfg.identity.name}"
-    )
-    log(
-        f"[config] TTS：{'开启' if cfg.tts.enabled else '关闭'}"
-        f" · provider={cfg.tts.provider} · voice={cfg.tts.voice or '系统默认'}"
-    )
-    log(
-        f"[config] STT：{'开启' if cfg.stt.enabled else '关闭'}"
-        f" · model={cfg.stt.model}"
-        f" · language={cfg.stt.language or 'auto'}"
-    )
-    log(
-        f"[config] 语言：显示={cfg.language.display}"
-        f" · 语音={cfg.language.speech}"
-        f" · 逐轮切换={'开启' if cfg.language.allow_runtime_switch else '关闭'}"
-    )
-    log(
-        f"[config] 视觉：{'开启' if cfg.vision.enabled else '关闭'}"
-        f" · mode={cfg.vision.mode}"
-        + (
-            f" · model={cfg.llm.vision_model}"
-            f" · endpoint={cfg.llm.base_url}"
-            if cfg.vision.mode.strip().lower() == "direct"
-            else f" · local_model={cfg.vision.model}"
-            f" · endpoint={cfg.vision.base_url}"
-        )
-    )
-    log(
-        "[config] 注意力：环境声音全部进入角色上下文"
-    )
+    setting(ui("日志目录", "Game logs"), f"{cfg.perception.log_path} → "
+            + (log_file.name if log_file else ui("（没有找到 output_log_*.txt）", "no output_log_*.txt found")))
+    setting("OSC", ui("发送 ", "target ") + f"{cfg.osc.host}:{cfg.osc.send_port}"
+            + (ui("（dry-run，不真发）", " (dry run)") if cfg.safety.dry_run else "")
+            + ui(" · 听觉注意力：角色自主判断 · 角色名：", " · Character: ") + cfg.identity.name)
+    setting("TTS", state(cfg.tts.enabled) + f" · provider={cfg.tts.provider} · voice="
+            + (cfg.tts.voice or ui("自动", "automatic")))
+    setting("STT", state(cfg.stt.enabled) + f" · model={cfg.stt.model} · language={cfg.stt.language or 'auto'}")
+    setting(ui("语言", "Language"), ui("显示=", "display=") + cfg.language.display
+            + ui(" · 语音=", " · speech=") + cfg.language.speech
+            + ui(" · 逐轮切换=", " · switching=") + state(cfg.language.allow_runtime_switch))
+    direct = cfg.vision.mode.strip().lower() == "direct"
+    model = cfg.llm.vision_model if direct else cfg.vision.model
+    endpoint = cfg.llm.base_url if direct else cfg.vision.base_url
+    setting(ui("视觉", "Vision"), state(cfg.vision.enabled)
+            + f" · mode={cfg.vision.mode} · model={model} · endpoint={endpoint}")
+    setting(ui("注意力", "Attention"), ui("环境声音全部进入角色上下文", "The AI decides when to respond to room audio."))
     tts_ready = True
     provider = cfg.tts.provider.strip().lower()
     if provider in {"openai-compatible", "openai_compatible"}:
         provider = "openai"
     if cfg.tts.enabled and provider in {"openai"}:
         if not cfg.tts.voice.strip():
-            log("[config] 云端 TTS 缺少 voice，请填写服务商账号下的音色 ID")
+            log(ui("[config] 云端 TTS 缺少 voice，请填写服务商账号下的音色 ID", "[config] Set voice to your speech provider’s voice ID."))
             tts_ready = False
         _tts_key, tts_source = cfg.tts.key_and_source()
         if _tts_key is None:
-            log(
-                "[config] 云端 TTS 缺少密钥；请设置 "
-                f"{cfg.tts.api_key_env or provider.upper() + '_API_KEY'}，"
-                "或在 secret.toml 填写 tts_api_key"
-            )
+            log(ui("[config] 云端 TTS 缺少密钥，请在 secret.toml 填写 tts_api_key 或设置 ",
+                   "[config] Missing TTS key. Set tts_api_key in secret.toml or set ")
+                + (cfg.tts.api_key_env or provider.upper() + "_API_KEY"))
             tts_ready = False
         else:
-            log(f"[config] 云端 TTS 密钥来源：{tts_source}")
+            setting(ui("云端 TTS 密钥来源", "TTS key source"), tts_source)
     elif cfg.tts.enabled and provider == "gpt-sovits":
         if not cfg.tts.ref_audio.strip():
-            log("[config] GPT-SoVITS 缺少 ref_audio")
+            log(ui("[config] GPT-SoVITS 缺少 ref_audio", "[config] GPT-SoVITS requires ref_audio."))
             tts_ready = False
         elif not cfg.tts.ref_audio_path.is_file():
-            log(f"[config] GPT-SoVITS 参考音频不存在：{cfg.tts.ref_audio_path}")
+            setting(ui("GPT-SoVITS 参考音频不存在", "GPT-SoVITS reference file missing"), cfg.tts.ref_audio_path)
             tts_ready = False
         if not cfg.tts.ref_text.strip():
-            log("[config] GPT-SoVITS 缺少 ref_text")
+            log(ui("[config] GPT-SoVITS 缺少 ref_text", "[config] GPT-SoVITS requires ref_text."))
             tts_ready = False
     if args.probe:
         return 0 if log_file and tts_ready else 1
     if not cfg.safety.dry_run and cfg.stt.capture_mode in {"auto", "process"}:
         try:
-            warning = verify_vrchat_osc_target(cfg.osc.host, cfg.osc.send_port, cfg.stt.process_profile, cfg.stt.process_name)
+            warning = verify_vrchat_osc_target(cfg.osc.host, cfg.osc.send_port, cfg.stt.process_profile,
+                                               cfg.stt.process_name, language=cfg.language)
             if warning:
                 log(f"[osc] {warning}")
         except ProcessAudioError as exc:
@@ -471,21 +475,20 @@ def main(argv: list[str] | None = None) -> int:
     if not args.demo:
         _key, source = cfg.llm.key_and_source()
         if _key is None:
-            log(
-                "[config] 警告：没找到密钥。把它填进 secret.toml（已加入 .gitignore，"
-                f"不会上传），或设置环境变量 {cfg.llm.api_key_env}"
-            )
-            log("[config] 想先跑通链路：python -m aiplayer --demo --dry-run")
+            log(ui("[config] 警告：没找到密钥。请填写 secret.toml 或设置环境变量 ",
+                   "[config] Missing API key. Set Your_key in secret.toml or set the environment variable ")
+                + cfg.llm.api_key_env)
+            log(ui("[config] 想先跑通链路：", "[config] Try ") + "python -m aiplayer --demo --dry-run --local-tts --no-tts")
         else:
-            log(f"[config] 密钥来源：{source}")
+            setting(ui("密钥来源", "Key source"), source)
 
-    llm = DemoLLM(logger=log) if args.demo else ChatClient(cfg.llm, log)
+    llm = DemoLLM(logger=log, language=cfg.language.display) if args.demo else ChatClient(cfg.llm, log)
     body_llm = (
         ChatClient(cfg.llm, log)
         if not args.demo and _key is not None and cfg.attention.body_review_seconds > 0 else None
     )
     osc = VRChatOSC(cfg.osc, cfg.chatbox, dry_run=cfg.safety.dry_run, logger=log)
-    tts = TtsOutput(cfg.tts, log)
+    tts = TtsOutput(cfg.tts, log, language=cfg.language)
     tts.start()
     vision = VisionPerception(cfg.vision, log) if cfg.vision.enabled else None
     audio_monitor = ProcessPlaybackMonitor(
@@ -493,11 +496,12 @@ def main(argv: list[str] | None = None) -> int:
         cfg.stt.process_helper_path,
         process_name=cfg.stt.process_name,
         logger=log,
+        language=cfg.language,
     )
     audio_monitor.start()
 
     def show_reply(text: str) -> None:
-        print(f"{cfg.identity.name}：{text}", flush=True)
+        print(cfg.identity.name + ui("：", ": ") + text, flush=True)
 
     player = Player(
         cfg,
@@ -523,7 +527,8 @@ def main(argv: list[str] | None = None) -> int:
             return
 
         print(
-            f"{cfg.identity.name} 已就绪。直接输入开始聊天，/quit 退出。",
+            ui(f"{cfg.identity.name} 已就绪。直接输入开始聊天，/quit 退出。",
+               f"{cfg.identity.name} is ready. Type a message or /quit to exit."),
             flush=True,
         )
         turn_task = asyncio.create_task(
@@ -551,7 +556,7 @@ def main(argv: list[str] | None = None) -> int:
         with _record_windows_console_close(player):
             asyncio.run(_run())
     except KeyboardInterrupt:
-        log("[runtime] 收到 Ctrl+C，退出")
+        log(ui("[runtime] 收到 Ctrl+C，退出", "[runtime] Stopping after Ctrl+C"))
     finally:
         audio_monitor.stop()
     return 0

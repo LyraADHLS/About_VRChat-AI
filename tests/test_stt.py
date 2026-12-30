@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-from aiplayer.config import Stt
+from aiplayer.config import Language, Stt
 from aiplayer.process_audio import ProcessAudioError
 from aiplayer.stt import (
     STTError,
@@ -116,7 +116,7 @@ class SenseVoiceTests(unittest.TestCase):
                 patch.object(listener, "_resolve_loopback") as speakers:
             with self.assertRaisesRegex(STTError, "no game"):
                 listener._open_capture()
-            select.assert_called_once_with("0", "VRChat.exe", allow_single_unprofiled=True)
+            select.assert_called_once_with("0", "VRChat.exe", allow_single_unprofiled=True, language=Language())
             speakers.assert_not_called()
 
     def test_failed_helper_closes_without_switching_to_speakers(self) -> None:

@@ -10,6 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from aiplayer.config import Language
 from aiplayer.process_audio import (
     ProcessAudioError,
     ProcessLoopbackSource,
@@ -96,6 +97,11 @@ class ProcessAudioTests(unittest.TestCase):
             connections.return_value = [SimpleNamespace(pid=20, laddr=SimpleNamespace(ip="0.0.0.0", port=9000))]
             with self.assertRaisesRegex(ProcessAudioError, "profile=0"):
                 verify_vrchat_osc_target("127.0.0.1", 9000, "0", "VRChat.exe")
+            english = Language(display="en")
+            with self.assertRaisesRegex(ProcessAudioError, "profile 0.*9000"):
+                verify_vrchat_osc_target("127.0.0.1", 9000, "0", "VRChat.exe", language=english)
+            self.assertIn("Enable OSC", verify_vrchat_osc_target(
+                "127.0.0.1", 9002, "0", "VRChat.exe", language=english))
             self.assertIsNone(verify_vrchat_osc_target("127.0.0.1", 9000, "1", "VRChat.exe"))
             self.assertIn("暂无接收", verify_vrchat_osc_target("127.0.0.1", 9002, "0", "VRChat.exe"))
             connections.return_value = [SimpleNamespace(pid=77, laddr=SimpleNamespace(ip="127.0.0.1", port=9000))]

@@ -63,5 +63,5 @@ pause
 exit /b 1
 
 :api_ready
-"%PY%" -m aiplayer --chat --dry-run --local-tts
+"%PY%" -m aiplayer --chat --dry-run --local-tts %*
 if errorlevel 1 pause

@@ -21,10 +21,10 @@ HELPER = "process-audio-capture.exe"
 def package_files() -> dict[str, Path]:
     # Never recurse into a user's local folders, even for the release preview.
     names = {
-        "LICENSE", "config.toml", "secret.example.toml", "README.md", "settings/core.toml",
+        "LICENSE", "config.toml", "secret.example.toml", "README.md", "README.en.md", "settings/core.toml",
         "tools/tts_infer_cpu_v2.yaml", "presets/Voicemeeter-Banana-Dual.xml",
         "settings/README.md", "memory/README.md", "tests/smoke.py", "tools/multipart_download.py",
-        "AI.bat", "VRChat.bat", "Setup_STT.bat", "Setup_Vision.bat",
+        "AI.bat", "AI-EN.bat", "VRChat.bat", "VRChat-EN.bat", "Setup_STT.bat", "Setup_Vision.bat",
         "GPTSoVITS.bat", "GPTSoVITSAPI.bat", "Vision.bat",
         "requirements-stt.txt", "requirements-tts.txt", "requirements-edge.txt",
         "requirements-vision.txt", "tools/setup_sensevoice.py", "tools/vrchat_audio_setup.py",

@@ -6,7 +6,7 @@ import threading
 from pathlib import Path
 from typing import Callable
 
-from .config import AudioMonitor
+from .config import AudioMonitor, Language
 from .process_audio import (
     ProcessAudioError,
     ProcessAudioFormat,
@@ -53,8 +53,10 @@ class ProcessPlaybackMonitor:
         *,
         process_name: str = "VRChat.exe",
         logger: Callable[[str], None] | None = None,
+        language: Language = Language(),
     ) -> None:
         self.cfg = cfg
+        self._language = language
         self.helper_path = helper_path
         self.process_name = process_name
         self._log = logger or (lambda _message: None)
@@ -69,7 +71,7 @@ class ProcessPlaybackMonitor:
         if self._thread is not None and self._thread.is_alive():
             return True
         if not self.helper_path.is_file():
-            self._log(f"[audio-monitor] 进程音频工具不存在：{self.helper_path}")
+            self._log(self._language.ui("[audio-monitor] 进程音频工具不存在：", "[audio-monitor] Missing audio helper: ") + str(self.helper_path))
             return False
 
         self._stop.clear()
@@ -80,9 +82,9 @@ class ProcessPlaybackMonitor:
         )
         self._thread.start()
         self._log(
-            "[audio-monitor] 正在监听 玩家客户端 "
-            f"profile={self.cfg.process_profile} -> "
-            f"{self.cfg.device or '默认扬声器'}"
+            self._language.ui("[audio-monitor] 正在监听 玩家客户端 ", "[audio-monitor] Monitoring player client ")
+            + f"profile={self.cfg.process_profile} -> "
+            + (self.cfg.device or self._language.ui("默认扬声器", "default output"))
         )
         return True
 
@@ -103,13 +105,14 @@ class ProcessPlaybackMonitor:
                 pid = find_vrchat_pid(
                     self.cfg.process_profile,
                     self.process_name,
+                    language=self._language,
                 )
                 self._last_wait_message = ""
                 self._play_process(pid)
             except ProcessAudioError as exc:
                 self._log_once(str(exc))
             except Exception as exc:
-                self._log_once(f"音频转发失败：{exc}")
+                self._log_once(self._language.ui("音频转发失败：", "Audio forwarding failed: ") + str(exc))
 
             if not self._stop.is_set():
                 self._stop.wait(max(0.5, float(self.cfg.retry_s)))
@@ -128,8 +131,8 @@ class ProcessPlaybackMonitor:
             audio_format = source.start()
             speaker = self._resolve_speaker(sc)
             self._log(
-                "[audio-monitor] 已连接 玩家客户端 "
-                f"pid={pid} {audio_format.sample_rate}Hz/"
+                self._language.ui("[audio-monitor] 已连接 玩家客户端 ", "[audio-monitor] Connected to player client ")
+                + f"pid={pid} {audio_format.sample_rate}Hz/"
                 f"{audio_format.channels}ch -> {speaker.name}"
             )
             self._play_packets(source, speaker, audio_format, np)
@@ -150,11 +153,11 @@ class ProcessPlaybackMonitor:
             )
             if selected is not None:
                 return self._ensure_physical_output(selected)
-            raise ProcessAudioError(f"找不到播放设备：{self.cfg.device}")
+            raise ProcessAudioError(self._language.ui("找不到播放设备：", "Playback device not found: ") + self.cfg.device)
 
         selected = sc.default_speaker()
         if selected is None:
-            raise ProcessAudioError("找不到默认播放设备")
+            raise ProcessAudioError(self._language.ui("找不到默认播放设备", "No default playback device."))
         if self._is_virtual(selected):
             physical = [speaker for speaker in sc.all_speakers() if not self._is_virtual(speaker)]
             if len(physical) == 1:
@@ -166,12 +169,12 @@ class ProcessPlaybackMonitor:
         name = str(getattr(speaker, "name", "")).casefold()
         return any(marker in name for marker in _VIRTUAL_OUTPUT_MARKERS)
 
-    @classmethod
-    def _ensure_physical_output(cls, speaker):
-        if cls._is_virtual(speaker):
+    def _ensure_physical_output(self, speaker):
+        if self._is_virtual(speaker):
             raise ProcessAudioError(
-                "玩家客户端 监听目标不能是虚拟输入设备，否则会形成回放环路："
-                f"{getattr(speaker, 'name', '')}"
+                self._language.ui("玩家客户端 监听目标不能是虚拟输入设备，否则会形成回放环路：",
+                                  "Choose physical headphones or speakers to avoid feedback. Virtual device: ")
+                + str(getattr(speaker, "name", ""))
             )
         return speaker
 

@@ -128,6 +128,10 @@ class Language:
     speech: str = "ja"
     allow_runtime_switch: bool = True
 
+    def ui(self, zh: str, en: str) -> str:
+        """Select operator text without translating player input or protocol values."""
+        return en if self.display.strip().lower() == "en" else zh
+
 
 @dataclass(frozen=True)
 class Perception:

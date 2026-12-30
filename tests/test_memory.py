@@ -24,7 +24,7 @@ from aiplayer.brain.prompt import (
     load_settings,
     search_settings,
 )
-from aiplayer.config import Avatar, Identity, MemoryConfig, load_config
+from aiplayer.config import Avatar, Identity, Language, MemoryConfig, load_config
 from aiplayer.latency import LatencyLog
 from aiplayer.memory_store import MemoryStore
 from aiplayer.osc import VRChatOSC
@@ -1289,6 +1289,7 @@ class MemoryTests(unittest.TestCase):
             )
             batch = memory.summary_batch()
             player = object.__new__(Player)
+            player._ui = Language().ui
             player.cfg = SimpleNamespace(
                 identity=Identity(name="Rin"),
                 llm=load_config().llm,

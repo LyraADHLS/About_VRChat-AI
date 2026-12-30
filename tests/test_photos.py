@@ -111,13 +111,13 @@ class PhotoTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(vision.capture_image(pid=1), jpeg())
         self.assertFalse(folder.exists())
 
-    def player(self, *events, mode="direct", room=True, owner=""):
+    def player(self, *events, mode="direct", room=True, owner="", language="zh"):
         path = self.root / "config.toml"
         path.write_text(
             f'[memory]\ndb_path="{self.db.as_posix()}"\nphoto_speaker="{owner}"\n'
             f'[vision]\nenabled=true\nmode="{mode}"\nsave_latest=false\nkeep_images=false\n'
             f'output_dir="{self.root.as_posix()}/vision"\n[llm]\nvision_model="pixels"\n'
-            '[language]\ndisplay="zh"\nspeech="zh"\n[chatbox]\ndisplay_ms=0\n'
+            f'[language]\ndisplay="{language}"\nspeech="{language}"\n[chatbox]\ndisplay_ms=0\n'
             '[safety]\ndry_run=true\nallow_move=false\n[latency]\nmerge_window_ms=0\n',
             encoding="utf-8",
         )
@@ -146,6 +146,34 @@ class PhotoTests(unittest.IsolatedAsyncioTestCase):
                      "记住这一幕，算了", "你还记得昨天的画面吗", "你保存照片了吗？", "我喜欢这里",
                      "我叫小雨，记住这个名字", "看一下我今天的样子", "/photo save 明信片"):
             self.assertEqual(save_request(text), "", text)
+
+    def test_english_photo_requires_a_complete_imperative(self):
+        self.assertEqual(save_request("AI, please save this scene.", ("AI",), language="en"), "current")
+        self.assertEqual(save_request("Take a photo!"), "")
+        self.assertEqual(save_request("Take a photo!", language="en"), "current")
+        self.assertEqual(save_request("Save the previous screenshot.", language="en"), "previous")
+        for text in ("Don't save this scene.", "Save this scene?", "Can you take a photo?",
+                     "If I say 'save this scene', what happens?", "Alex said, take a photo!",
+                     "Don't, save this scene.", "Take a photo. Cancel that.", "Save this scene later.",
+                     "AIsave this scene.", "I love this place.", "/photo save My house"):
+            self.assertEqual(save_request(text, ("AI",), language="en"), "", text)
+
+    async def test_english_photos_obey_owner_and_keep_the_original_note(self):
+        p = self.player(language="en", owner="Alex")
+        self.assertIn("No saved photos", await p.photo_command("/photo list"))
+        note = "AI, save this scene."
+        for speaker in (None, SpeakerLabel("Alex"), SpeakerLabel("Pat", registered=True)):
+            p._on_stt_transcript(note, "en", speaker)
+            await p.inputs.get_nowait().photo_save
+        self.assertEqual(p.vision.captures, 0)
+        self.assertFalse(p.photos.index)
+        p._on_stt_transcript(note, "en", SpeakerLabel("Alex", registered=True))
+        await p.inputs.get_nowait().photo_save
+        await p.photos.finish_captions()
+        self.assertEqual(p.vision.captures, 1)
+        self.assertEqual(p.photos.index[1].title, note)
+        self.assertIn("Deleted photo #1", await p.photo_command("/photo forget 1"))
+        self.assertFalse(p.photos.index)
 
     async def test_recognized_request_captures_before_dialogue_and_recall_uses_caption(self):
         recall = ToolCallRequest((ToolCall("photo", "recall_photo", '{"query":"帆船"}'),))
