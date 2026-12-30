@@ -4,7 +4,7 @@
 
 Talk to an AI character in VRChat from a second desktop client on the same Windows PC. The character hears the room through its own game client, decides when to reply and can speak, display a chat bubble and move. Optional vision lets it look at a scene and remember a photo you ask it to save.
 
-**[Download Beta 2 for Windows](https://github.com/LyraADHLS/About_VRChat-AI/releases/tag/v0.1.0-beta.2)** · The same ZIP includes both languages. After setup, open both profiles, join the same instance and unmute the AI microphone.
+**[Download Beta 2 for Windows](https://github.com/LyraADHLS/VRChat-AI-Player/releases/tag/v0.1.0-beta.2)** · The same ZIP includes both languages. After setup, open both profiles, join the same instance and unmute the AI microphone.
 
 | Language | Play in VRChat | Chat without the game |
 | --- | --- | --- |
@@ -35,7 +35,7 @@ client, and how to test each step. Do not launch the game or transmit audio for 
 
 For the two-client setup, use Windows x64, two VRChat accounts, 64-bit Python 3.11 or later (3.12 or 3.13 recommended), [VRChat Creator Companion](https://vcc.docs.vrchat.com/) and [Voicemeeter Banana](https://vb-audio.com/Voicemeeter/banana.htm). Add Python to PATH during installation. Restart Windows after installing Banana. Have a streaming chat model and its API key ready.
 
-1. **Choose one download.** For the simplest setup, open [Beta 2](https://github.com/LyraADHLS/About_VRChat-AI/releases/tag/v0.1.0-beta.2), download the asset ending in `windows-x64-dual.zip` and extract it to a writable folder such as `D:\VRC-AI`. It includes the audio capture helper. GitHub's **Source code** archives and Git checkouts require the [source step below](#run-the-current-source).
+1. **Choose one download.** For the simplest setup, open [Beta 2](https://github.com/LyraADHLS/VRChat-AI-Player/releases/tag/v0.1.0-beta.2), download the asset ending in `windows-x64-dual.zip` and extract it to a writable folder such as `D:\VRC-AI`. It includes the audio capture helper. GitHub's **Source code** archives and Git checkouts require the [source step below](#run-the-current-source).
 2. **Open PowerShell in the folder containing `VRChat.bat`** and run `.\VRChat-EN.bat --setup`. This creates a Python environment in `.venv`, installs dependencies, downloads the local SenseVoice speech model (about 156 MiB) and creates `secret.toml` if missing. It exits without launching a game or changing microphones.
 3. **Set the key.** Open `secret.toml` and paste your key between the quotes in `Your_key`. The default provider is DeepSeek. You can also use the environment variable named by `[llm].api_key_env`. For another compatible streaming service, check `base_url`, `model_main` and `model_fast` in `[llm]`.
 4. **Keep personal settings separate.** If you want to edit the defaults, copy [config.toml](config.toml) to `config.local.toml` once. The local file replaces the entire base file. Edit the existing sections in the active file and keep a backup when upgrading. Never share your keys, personal settings, voice profiles, logs or memory database.
@@ -191,7 +191,7 @@ Game transcripts, events and selected memories may be sent to the configured pro
 
 | Symptom | First check |
 | --- | --- |
-| English launcher missing | Download the [updated Beta 2 ZIP](https://github.com/LyraADHLS/About_VRChat-AI/releases/tag/v0.1.0-beta.2) and extract it to a new folder. |
+| English launcher missing | Download the [updated Beta 2 ZIP](https://github.com/LyraADHLS/VRChat-AI-Player/releases/tag/v0.1.0-beta.2) and extract it to a new folder. |
 | Missing process audio helper | Use the Windows dual ZIP or complete the [source step](#run-the-current-source). |
 | No captions or movement | Enable OSC and Chatbox on profile 0. Check that the AI client owns UDP 9000 and the app receives on 9001. |
 | Captions work but nobody hears the AI | Check the selected voice, VAIO → B1, the AI microphone device and its mute state. [Audio checklist](docs/process-audio.md#who-can-hear-the-ai) |
