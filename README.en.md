@@ -4,14 +4,14 @@
 
 Talk to an AI character in VRChat from a second desktop client on the same Windows PC. The character hears the room through its own game client, decides when to reply and can speak, display a chat bubble and move. Optional vision lets it look at a scene and remember a photo you ask it to save.
 
-**After setup**, open both profiles, join the same instance, unmute the AI microphone and double-click the launcher for your version.
+**[Download Beta 2 for Windows](https://github.com/LyraADHLS/About_VRChat-AI/releases/tag/v0.1.0-beta.2)** · The same ZIP includes both languages. After setup, open both profiles, join the same instance and unmute the AI microphone.
 
-| What you have | Play in VRChat | Chat without the game |
+| Language | Play in VRChat | Chat without the game |
 | --- | --- | --- |
-| [Beta 2 Windows ZIP](https://github.com/LyraADHLS/About_VRChat-AI/releases/tag/v0.1.0-beta.2) | [Set English once](#use-english-in-beta-2), then `VRChat.bat` | `AI.bat` with the same settings |
-| [Current source](https://github.com/LyraADHLS/About_VRChat-AI/tree/main) | `VRChat-EN.bat` | `AI-EN.bat` |
+| English | `VRChat-EN.bat` | `AI-EN.bat` |
+| Your configured language (Chinese by default) | `VRChat.bat` | `AI.bat` |
 
-The English shortcuts in the source tree select English for the console, captions and speech for that session. They leave your files alone. Both chat modes use your configured model service for real conversations. Try the [offline demo](#try-it-without-a-key) first if you prefer.
+The English shortcuts select English for the console, captions and speech for that session. Your settings stay unchanged. Both chat modes use your configured model service for real conversations. Try the [offline demo](#try-it-without-a-key) first if you prefer.
 
 [Install](#install-on-windows) · [Two accounts](#open-two-vrchat-clients) · [Audio](#route-the-audio) · [First conversation](#check-the-connection) · [Avatar](#connect-an-avatar) · [Photos](#vision-and-memory) · [Troubleshooting](#troubleshooting) · [License](#license)
 
@@ -36,54 +36,48 @@ client, and how to test each step. Do not launch the game or transmit audio for 
 For the two-client setup, use Windows x64, two VRChat accounts, 64-bit Python 3.11 or later (3.12 or 3.13 recommended), [VRChat Creator Companion](https://vcc.docs.vrchat.com/) and [Voicemeeter Banana](https://vb-audio.com/Voicemeeter/banana.htm). Add Python to PATH during installation. Restart Windows after installing Banana. Have a streaming chat model and its API key ready.
 
 1. **Choose one download.** For the simplest setup, open [Beta 2](https://github.com/LyraADHLS/About_VRChat-AI/releases/tag/v0.1.0-beta.2), download the asset ending in `windows-x64-dual.zip` and extract it to a writable folder such as `D:\VRC-AI`. It includes the audio capture helper. GitHub's **Source code** archives and Git checkouts require the [source step below](#run-the-current-source).
-2. **Open PowerShell in the folder containing `VRChat.bat`** and run `.\VRChat.bat --setup`. This creates a Python environment in `.venv`, installs dependencies, downloads the local SenseVoice speech model (about 156 MiB) and creates `secret.toml` if missing. It exits without launching a game or changing microphones.
+2. **Open PowerShell in the folder containing `VRChat.bat`** and run `.\VRChat-EN.bat --setup`. This creates a Python environment in `.venv`, installs dependencies, downloads the local SenseVoice speech model (about 156 MiB) and creates `secret.toml` if missing. It exits without launching a game or changing microphones.
 3. **Set the key.** Open `secret.toml` and paste your key between the quotes in `Your_key`. The default provider is DeepSeek. You can also use the environment variable named by `[llm].api_key_env`. For another compatible streaming service, check `base_url`, `model_main` and `model_fast` in `[llm]`.
 4. **Keep personal settings separate.** If you want to edit the defaults, copy [config.toml](config.toml) to `config.local.toml` once. The local file replaces the entire base file. Edit the existing sections in the active file and keep a backup when upgrading. Never share your keys, personal settings, voice profiles, logs or memory database.
 
 ### Use English in Beta 2
 
-The existing ZIP supports English captions and speech. Its console and scripted demo are in Chinese. After setup, list your installed Windows voices.
+Double-click `VRChat-EN.bat` after setup. With the default Windows SAPI settings, the launcher selects an installed English voice. If no English voice is available, captions still work. Some diagnostics and advanced guides are in Chinese.
+
+If your earlier Beta 2 download lacks the English launchers, get the updated ZIP above and extract it to a new folder. Keep the old folder until you have transferred any personal settings you need.
+
+<details>
+<summary>Check or change the English voice</summary>
+
+List the voices available to the app after setup.
 
 ```powershell
 .\.venv\Scripts\python.exe -m aiplayer --list-tts-voices
 ```
 
-Find a row such as `Microsoft Zira Desktop | en-US | Female`. Copy the voice name before the first vertical bar. In your active config, **edit the existing keys** shown below and keep the other settings. Use the exact English voice from your PC.
+For automatic selection, keep `provider = "sapi"` and `voice = ""` in `[tts]`. To choose a specific voice, set `voice` to its exact name from the list, such as `"Microsoft Zira Desktop"`. An explicit voice takes priority. If no English SAPI voice is listed, install one in Windows and check again.
 
-```toml
-[language]
-display = "en"
-speech = "en"
-allow_runtime_switch = false
-
-[tts]
-provider = "sapi"
-voice = "Microsoft Zira Desktop"
-```
-
-Test the voice on your default headphones. This checks synthesis and local playback only.
+Test speech locally on your default playback device.
 
 ```powershell
-.\.venv\Scripts\python.exe -m aiplayer --local-tts --tts-test "Hello, can you hear me?"
+.\.venv\Scripts\python.exe -m aiplayer --display-lang en --speech-lang en --local-tts --tts-test "Hello, can you hear me?"
 ```
 
-If the list has no English SAPI voice, install one in Windows and check the list again. You can still test captions by setting `enabled = false` in `[tts]`. Continue with [two clients](#open-two-vrchat-clients).
+</details>
 
 ### Run the current source
 
-The current source includes both English launchers. For dual-client use, [build the audio helper](docs/process-audio.md#building-the-helper) with the .NET 10 SDK before running setup. Alternatively, copy just the helper from the Beta 2 Windows ZIP to the same relative path under your new source folder.
+Skip this step if you downloaded the Windows dual-client ZIP. For a source checkout, [build the audio helper](docs/process-audio.md#building-the-helper) with the .NET 10 SDK before running setup. Alternatively, copy just the helper from the Beta 2 Windows ZIP to the same relative path under your new source folder.
 
 ```text
 tools\ProcessAudioCapture\publish\process-audio-capture.exe
 ```
 
-Run `.\VRChat-EN.bat --setup` and follow the key and personal settings steps above. Keep the default `[tts].provider = "sapi"` and `voice = ""` to select an installed English SAPI voice automatically. A valid voice you set explicitly takes priority. If automatic selection finds no English voice, the console explains how to enable speech and captions stay available.
-
-For a single session you can also use `--display-lang en` for English captions and console messages, and `--speech-lang en` for speech. Explicit language flags override the shortcut defaults. The recognition model keeps detecting the language of incoming speech. Some diagnostics and advanced reference pages are still in Chinese.
+Then follow the [setup steps](#install-on-windows) above. The optional flags `--display-lang en` and `--speech-lang en` override the defaults for one session. The recognition model detects the language of incoming speech independently.
 
 ### Try it without a key
 
-In the current source folder, run the following from PowerShell. This demo uses scripted responses, sends no OSC packets, records no audio and leaves long-term memory alone.
+In the project folder, run the following from PowerShell. This demo uses scripted responses, sends no OSC packets, records no audio and leaves long-term memory alone.
 
 ```powershell
 python -m pip install psutil
@@ -113,7 +107,7 @@ If you supply launch arguments yourself, give the clients separate OSC ports.
 | AI | `--profile=0 --osc=9000:127.0.0.1:9001` |
 | Player | `--profile=1 --osc=9002:127.0.0.1:9003` |
 
-Once both logins and microphones work, you can launch both profiles from Quick Launcher with **Launch all selected**. Another option is to close both games and run the following, replacing the path with your own. For Beta 2 use `VRChat.bat` in place of `VRChat-EN.bat`.
+Once both logins and microphones work, you can launch both profiles from Quick Launcher with **Launch all selected**. Another option is to close both games and run the following, replacing the path with your own.
 
 ```powershell
 .\VRChat-EN.bat --dual "D:\SteamLibrary\steamapps\common\VRChat\launch.exe"
@@ -150,7 +144,7 @@ The monitor forwards the player client's audio by process ID. With the AI app cl
 
 ## Check the connection
 
-Start with an ordinary desktop avatar. Once both clients are in the same instance, double-click `VRChat-EN.bat` from source or `VRChat.bat` from Beta 2.
+Start with an ordinary desktop avatar. Once both clients are in the same instance, double-click `VRChat-EN.bat`.
 
 1. Type a short message in the terminal. Look for a reply in the terminal and a chat bubble over the AI.
 2. Listen from the player client. The AI's microphone indicator should respond while it speaks. Local headphone playback alone cannot confirm what other players hear.
@@ -179,7 +173,7 @@ The default [desktop profile](avatar_profiles/desktop.toml) supports locomotion 
 
 Vision is off by default. For on-demand vision, set `enabled = true` in `[vision]`, select a compatible image model for direct mode or configure a local vision service, then rerun setup. A live look captures a frame from the AI window. Direct mode sends the frame to the configured model.
 
-With vision and local memory enabled, the current source accepts **“Save this scene.”** in the terminal. For the previous frame, say **“Save the previous screenshot.”** Saving starts a separate caption request. You can also ask the AI to look first, then use these terminal commands in either version.
+With vision and local memory enabled, type **“Save this scene.”** in the terminal. For the previous frame, say **“Save the previous screenshot.”** Saving starts a separate caption request. You can also ask the AI to look first, then use these terminal commands.
 
 | Command | Purpose |
 | --- | --- |
@@ -197,7 +191,7 @@ Game transcripts, events and selected memories may be sent to the configured pro
 
 | Symptom | First check |
 | --- | --- |
-| English launcher missing | Check the version table above. Follow the Beta 2 settings or use the current source. |
+| English launcher missing | Download the [updated Beta 2 ZIP](https://github.com/LyraADHLS/About_VRChat-AI/releases/tag/v0.1.0-beta.2) and extract it to a new folder. |
 | Missing process audio helper | Use the Windows dual ZIP or complete the [source step](#run-the-current-source). |
 | No captions or movement | Enable OSC and Chatbox on profile 0. Check that the AI client owns UDP 9000 and the app receives on 9001. |
 | Captions work but nobody hears the AI | Check the selected voice, VAIO → B1, the AI microphone device and its mute state. [Audio checklist](docs/process-audio.md#who-can-hear-the-ai) |
@@ -205,7 +199,7 @@ Game transcripts, events and selected memories may be sent to the configured pro
 | You hear no other players | Check that the profile 1 monitor is running and plays to your headphones. For solo use, restore the Windows default output. |
 | The avatar walks but cannot wave | Check the selected avatar profile and writable arm or gesture parameters. |
 
-For development, `python tests/smoke.py` checks the offline path. For a list of options in the current source, run `python -m aiplayer --display-lang en --help`.
+For development, `python tests/smoke.py` checks the offline path. For a list of options, run `python -m aiplayer --display-lang en --help`.
 
 ## License
 

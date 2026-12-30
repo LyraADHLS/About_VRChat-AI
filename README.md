@@ -39,7 +39,7 @@
 4. **分配声音**。两个游戏客户端的播放都选 `Voicemeeter AUX Input`，系统默认播放保持耳机。Voicemeeter 的 AUX 条关闭硬件输出和 B1，只有接收 AI 语音的 VAIO 条打开 B1。AI 麦克风选 `Voicemeeter Out B1`，玩家用实体麦克风。请确认 AI 客户端的麦克风已开启。详见[双开音频](#配置语音)。
 5. **启动**。首次在 Quick Launcher 中分别点 `Launch`，先开 0 再开 1，登录并选好各自的麦克风。AI 端开启 OSC、Chatbox 和麦克风。两端进入同一房间后，双击 `VRChat.bat`。以后可勾选两行，点 `Launch all selected` 双开。
 
-**英文模式**　当前源码可双击 `VRChat-EN.bat` 接入游戏，或用 `AI-EN.bat` 在本机对话。英文入口只在本次启动切换终端、字幕和语音，保留个人配置。已下载的 Beta 2 可按[英文指南](README.en.md#use-english-in-beta-2)手动设置英文字幕和语音。
+**英文模式**　同一个下载包里，双击 `VRChat-EN.bat` 接入游戏，或用 `AI-EN.bat` 在本机对话。英文入口只在本次启动切换终端、字幕和语音，保留个人配置。若之前下载的 Beta 2 里没有这两个文件，可[重新下载](https://github.com/LyraADHLS/About_VRChat-AI/releases/tag/v0.1.0-beta.2)并解压到新目录。[英文指南](README.en.md)
 
 <details>
 <summary>其他启动方式（可选）</summary>
@@ -254,13 +254,11 @@ python -m pytest -q
 
 [Read the full English guide](README.en.md) for setup, microphone routing, avatar controls and troubleshooting.
 
-**Current source** · Run `VRChat-EN.bat` for the game or `AI-EN.bat` for a local chat session. The shortcuts leave your settings unchanged.
+**[Download Beta 2](https://github.com/LyraADHLS/About_VRChat-AI/releases/tag/v0.1.0-beta.2)** · One Windows ZIP includes both languages. Run `VRChat-EN.bat` for the game or `AI-EN.bat` for terminal chat in English. The shortcuts leave your settings unchanged.
 
-**Beta 2 ZIP** · Use `VRChat.bat` with [English captions and an English Windows voice](README.en.md#use-english-in-beta-2). The English shortcuts are available in the source tree.
-
-1. **First setup.** On Windows x64, install 64-bit Python 3.12 or 3.13 and Voicemeeter Banana. Extract the Windows dual-client ZIP, run `.\VRChat.bat --setup` in PowerShell and enter your model API key in `secret.toml`. The base package uses Windows SAPI. The voice edition requires GPT-SoVITS. The included launcher defaults to CPU. [NVIDIA GPU acceleration](docs/gpt-sovits-local.md#nvidia-gpu-加速) is optional.
+1. **First setup.** On Windows x64, install 64-bit Python 3.12 or 3.13 and Voicemeeter Banana. Extract the Windows dual-client ZIP, run `.\VRChat-EN.bat --setup` in PowerShell and enter your model API key in `secret.toml`. For speech, make sure Windows has an English SAPI voice.
 2. **Sign in.** Open VRChat Creator Companion (VCC) → Tools → VRC Quick Launcher. Use profile 0 for the AI and profile 1 for yourself. Enable OSC and Chatbox on the AI client.
 3. **Audio.** Set both VRChat outputs to `Voicemeeter AUX Input`. In Banana, enable B1 only on VAIO and disable all AUX routes. Select `Voicemeeter Out B1` as the AI microphone and unmute it. Use your physical microphone on the player client.
-4. **Daily use.** Launch both profiles, join the same instance and double-click `VRChat.bat`. For solo play, switch VRChat output back to the Windows default device.
+4. **Daily use.** Launch both profiles, join the same instance and double-click `VRChat-EN.bat`. For solo play, switch VRChat output back to the Windows default device.
 
 **[License](LICENSE)** · Commercial use, monetized videos and streams are allowed. You may modify and share copies free of charge. Keep the copyright notice, project URL and full license, and mark modified versions. Resale, paid downloads and paid bundles require prior written permission. You may charge separately for technical services if the same version is available free without the service. Third-party materials retain their own terms.
