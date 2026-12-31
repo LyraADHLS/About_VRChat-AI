@@ -13,11 +13,14 @@ import re
 import time
 from collections import deque
 from dataclasses import dataclass, field, replace
-from typing import Callable, Container
+from typing import TYPE_CHECKING, Callable, Container
 
-from .config import BODY_AXIS_COUNTS, BODY_PATH_AXES, FINGER_CHANNELS, LEG_CHANNELS, RETIRED_BODY_AXES, Avatar, Safety
 from .contact import DIGITS, PalmGoal
 from .posture import FOOT_PLACEMENT_CHANNELS, BalanceGoal
+from .profile import BODY_AXIS_COUNTS, BODY_PATH_AXES, FINGER_CHANNELS, LEG_CHANNELS, RETIRED_BODY_AXES, Avatar
+
+if TYPE_CHECKING:
+    from ..config import Safety
 
 MAX_CONTROL_LINE_CHARS = 4096
 CONTROL_RE = re.compile(r"^<<\s*(?P<body>[^<>]*?)\s*>>\s*$")

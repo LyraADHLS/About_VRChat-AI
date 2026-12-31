@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from aiplayer.config import load_config
-from aiplayer.process_audio import (
+from aiplayer.perception.process_audio import (
     ProcessAudioError,
     ProcessLoopbackSource,
     find_vrchat_pid,

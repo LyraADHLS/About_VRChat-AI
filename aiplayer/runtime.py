@@ -19,42 +19,38 @@ from datetime import datetime
 from enum import Enum
 from typing import Any, Callable
 
-from .action import Dispatcher
-from .action_plan import ActionPlan, Guard, incompatible_body_fields
-from .brain import (
-    Memory,
-    build_system,
-    load_persona,
-    load_settings,
-    search_settings,
-)
+from .brain.conversation import DialogueInput, Input, conversation_partner, listening_context
 from .brain.dialogue import (
     DialoguePrompt, SceneObservation, motion_guidance, parse_tool_request, prepare_speech, speech_guidance, stream_reply,
 )
 from .brain.llm import ChatClient, LLMError, OutputTruncated, ToolCallRequest
-from .brain.memory_edit import MemoryEditor, MemoryRequest
 from .brain.motion import MotionDecision, decide_motion, motion_messages
-from .brain.prompt import motion_control_instructions, motion_manual
-from .brain.reflection import review_self, summarize_batch
-from .config import Config
-from .conversation import DialogueInput, Input, conversation_partner, listening_context
-from .latency import LatencyLog, PlaybackTrace, TurnTrace
-from .logtail import LogEvent, newest_log, tail_events
-from .memory_store import MemoryStore, MemoryTurn, Photo, RuntimeSession
-from .motion_request import (
+from .brain.motion_request import (
     BODY_RESULT_QUESTION, MOTION_CHANNELS, STOP_MOTION,
     MotionRequest, preserve_turn_units, target_steps,
 )
+from .brain.presence import AttentionFocus, PreparingSpeech, Presence
+from .brain.prompt import (
+    build_system, load_persona, load_settings, motion_control_instructions, motion_manual, search_settings,
+)
+from .brain.reflection import review_self, summarize_batch
+from .brain.reply import ReplyDraft, ReplyParts, final_reply, promises_movement
+from .config import Config
+from .latency import LatencyLog, PlaybackTrace, TurnTrace
+from .memory.edit import MemoryEditor, MemoryRequest
+from .memory.photos import Frame, PhotoAlbum, save_request
+from .memory.recall import Memory
+from .memory.store import MemoryStore, MemoryTurn, Photo, RuntimeSession
+from .motion.controller import Dispatcher
+from .motion.plan import ActionPlan, Guard, incompatible_body_fields
 from .osc import VRChatOSC, motion_query_port, query_avatar, query_motion_parameters
-from .photos import Frame, PhotoAlbum, save_request
-from .playback import SpeechLine, wait_for_voice
-from .presence import AttentionFocus, PreparingSpeech, Presence
-from .reply import ReplyDraft, ReplyParts, final_reply, promises_movement
-from .speakers import SpeakerLabel, valid_speaker_name
-from .stt import SttListener
-from .voice_activity import SpeechTiming
-from .tts import PlaybackProgress, TtsOutput
-from .vision import VisionError
+from .perception import VisionError
+from .perception.logtail import LogEvent, newest_log, tail_events
+from .speech.playback import SpeechLine, wait_for_voice
+from .speech.speakers import SpeakerLabel, valid_speaker_name
+from .speech.stt import SttListener
+from .speech.tts import PlaybackProgress, TtsOutput
+from .speech.voice_activity import SpeechTiming
 
 __all__ = ["State", "Input", "WorldState", "Player"]
 

@@ -16,13 +16,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .config import Language
-from .turning import AngleTurn
-from .voice_activity import SpeechTiming
+from .motion.turning import AngleTurn
+from .speech.voice_activity import SpeechTiming
 
 if TYPE_CHECKING:
-    from .action import DispatchReceipt
-    from .conversation import DialogueInput
-    from .tts import TtsOutput
+    from .brain.conversation import DialogueInput
+    from .motion.controller import DispatchReceipt
+    from .speech.tts import TtsOutput
 
 __all__ = ["TurnTrace", "PlaybackTrace", "LatencyLog", "percentile"]
 

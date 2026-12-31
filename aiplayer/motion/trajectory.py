@@ -8,16 +8,19 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field, replace
-from typing import Container, NamedTuple, Sequence, cast
+from typing import TYPE_CHECKING, Container, NamedTuple, Sequence, cast
 
-from .action_plan import (
+from .plan import (
     ARM_RETURN_MS, COORDINATED_POSE_MINIMUMS, STANCE_CHANNELS, SUPPORT_CHANNELS,
     PoseKeyframe, PoseStage, PoseTarget, PoseValues,
 )
-from .config import FINGER_CHANNELS, LEG_CHANNELS, Avatar, Safety
 from .posture import (
     FOOT_PLACEMENT_CHANNELS, PostureController, foot_placement_steps, support_transfer, support_waypoint,
 )
+from .profile import FINGER_CHANNELS, LEG_CHANNELS, Avatar
+
+if TYPE_CHECKING:
+    from ..config import Safety
 
 STANDING_RETURN_MS = 650
 ARM_TRAVEL_MS_PER_UNIT = 450

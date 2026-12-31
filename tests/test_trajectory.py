@@ -2,9 +2,9 @@
 
 import unittest
 
-from aiplayer.action_plan import PoseKeyframe, PoseStage
 from aiplayer.config import Avatar, Safety
-from aiplayer.trajectory import PoseSample, PoseTimeline, ScheduledPath, sample_pose_frame
+from aiplayer.motion.plan import PoseKeyframe, PoseStage
+from aiplayer.motion.trajectory import PoseSample, PoseTimeline, ScheduledPath, sample_pose_frame
 
 
 class PosePlanning(unittest.TestCase):

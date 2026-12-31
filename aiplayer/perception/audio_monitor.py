@@ -6,7 +6,7 @@ import threading
 from pathlib import Path
 from typing import Callable
 
-from .config import AudioMonitor, Language
+from ..config import AudioMonitor, Language
 from .process_audio import (
     ProcessAudioError,
     ProcessAudioFormat,

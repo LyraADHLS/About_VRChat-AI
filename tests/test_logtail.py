@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 from aiplayer.config import Perception
-from aiplayer.logtail import classify, newest_log, tail_events
+from aiplayer.perception.logtail import classify, newest_log, tail_events
 
 
 class LogInputTests(unittest.IsolatedAsyncioTestCase):

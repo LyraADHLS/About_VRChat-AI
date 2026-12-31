@@ -15,7 +15,8 @@ from math import gcd
 from pathlib import Path
 from typing import Callable
 
-from .config import Language, Stt, expand_path
+from ..config import Language, Stt
+from ..paths import expand_path
 from .speakers import SpeakerLabel, Speakers
 from .voice_activity import SpeechSegmenter, SpeechTiming, Utterance, load_silero
 
@@ -316,7 +317,7 @@ class SttListener:
         return microphone
 
     def _open_process_capture(self) -> None:
-        from .process_audio import ProcessLoopbackSource, find_vrchat_pid
+        from ..perception.process_audio import ProcessLoopbackSource, find_vrchat_pid
 
         pid = find_vrchat_pid(
             self.cfg.process_profile, self.cfg.process_name,

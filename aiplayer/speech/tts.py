@@ -28,7 +28,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Awaitable, Callable, TypeVar
 
-from .config import Language, Tts
+from ..config import Language, Tts
 
 _T = TypeVar("_T")
 

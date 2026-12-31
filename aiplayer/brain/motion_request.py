@@ -5,8 +5,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field, replace
 
-from .action_plan import ActionPlan, SUPPORT_CHANNELS
-from .config import BODY_PATH_AXES, FINGER_CHANNELS, LEG_CHANNELS, Avatar
+from ..motion.plan import ActionPlan, SUPPORT_CHANNELS
+from ..motion.profile import BODY_PATH_AXES, FINGER_CHANNELS, LEG_CHANNELS, Avatar
 
 WAVE_VERB = r"(?:挥(?:一?挥)?|招(?:一?招)?|摆(?:一?摆)?)"
 WAVE = rf"{WAVE_VERB}(?:一下|个)?(?:左|右|双|两只)?手"

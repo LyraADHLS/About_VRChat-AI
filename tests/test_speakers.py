@@ -12,12 +12,12 @@ import pytest
 from aiplayer.brain import Memory
 from aiplayer.config import load_config
 from aiplayer.latency import LatencyLog
-from aiplayer.logtail import LogEvent
-from aiplayer.memory_store import MemoryStore
+from aiplayer.memory.store import MemoryStore
 from aiplayer.osc import VRChatOSC
+from aiplayer.perception.logtail import LogEvent
 from aiplayer.runtime import Input, Player
-from aiplayer.speakers import Speakers
-from aiplayer.voice_activity import SpeechTiming
+from aiplayer.speech.speakers import Speakers
+from aiplayer.speech.voice_activity import SpeechTiming
 
 
 class _Extractor:

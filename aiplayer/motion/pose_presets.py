@@ -9,10 +9,12 @@ from __future__ import annotations
 import asyncio
 import time
 from dataclasses import dataclass
-from typing import Callable
+from typing import TYPE_CHECKING, Callable
 
-from .config import Avatar
-from .osc import VRChatOSC
+from .profile import Avatar
+
+if TYPE_CHECKING:
+    from ..osc import VRChatOSC
 
 DEFAULT_GESTURE_MS = 700
 DEFAULT_POSE_MS = 700

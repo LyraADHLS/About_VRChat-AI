@@ -10,10 +10,13 @@ import time
 import uuid
 from contextlib import closing
 from dataclasses import dataclass, field
-from functools import lru_cache
 from pathlib import Path
 
+from .search import fact_reference_ids, profile_fact_slot, recall_score, recall_terms, search_terms
+
 __all__ = ["MemoryStore", "MemorySummary", "MemoryTurn", "Photo", "RuntimeSession"]
+
+BAI_PIN_LIMIT = 2
 
 
 @dataclass(frozen=True)
@@ -72,125 +75,6 @@ class Photo:
                 "仅供回忆，不能据此判断现在的场景、穿着或动作。")
 
 
-_TERM_RE = re.compile(r"[a-z0-9_]{2,}|[\u3400-\u9fff]{2,}", re.IGNORECASE)
-_FACT_REFERENCE_RE = re.compile(
-    r"(?:\bfact[_ ]?id|(?<![a-z])id|编号|[#＃])\s*[=:：#]?\s*([0-9０-９]+)"
-    r"|第\s*([0-9０-９]+)\s*(?:条|项)",
-    re.IGNORECASE,
-)
-_PROFILE_FACT_KEYS = {
-    "用户称呼": "用户称呼",
-    "用户名字": "用户称呼",
-    "user_name": "用户称呼",
-    "用户身份说明": "用户身份说明",
-    "用户身份": "用户身份说明",
-    "user_identity": "用户身份说明",
-}
-
-BAI_PIN_LIMIT = 2
-
-
-def fact_reference_ids(text: str) -> set[int]:
-    return {
-        int(match.group(1) or match.group(2))
-        for match in _FACT_REFERENCE_RE.finditer(text)
-        if len(match.group(1) or match.group(2)) <= 19
-    }
-
-
-def profile_fact_slot(key: str) -> str:
-    base = re.split(r"[（(]", key, maxsplit=1)[0].strip().casefold()
-    return _PROFILE_FACT_KEYS.get(base, "")
-
-
-_COMMON_TERMS = {
-    "你好",
-    "什么",
-    "怎么",
-    "我们",
-    "你是",
-    "我是",
-    "这个",
-    "那个",
-    "今天",
-    "现在",
-    "可以",
-    "知道",
-    "记得",
-    "的吗",
-    "了吗",
-}
-
-
-def _terms(text: str, *, width: int | None = None) -> set[str]:
-    """Use whole Latin tokens and sliding Chinese phrases for direct mentions.
-
-    Explicit searches keep short Chinese queries intact and accept numbers.
-    """
-    terms: set[str] = set()
-    for value in _TERM_RE.findall(text.lower()):
-        if value.isascii():
-            if width is None or not value.isdigit():
-                terms.add(value)
-            continue
-        size = width or (len(value) if len(value) <= 3 else 2)
-        terms.update(value[i:i + size] for i in range(len(value) - size + 1))
-    return terms - _COMMON_TERMS
-
-
-def related_facts(
-    query: str,
-    facts: list[dict[str, object]],
-    *,
-    ignore: tuple[str, ...] = (),
-) -> list[dict[str, object]]:
-    """Rank direct mentions in the active snapshot, without searching old dialogue."""
-    references = fact_reference_ids(query)
-    if references:
-        return [fact for fact in facts if fact["id"] in references]
-
-    # Short names matter in titles. In free text require more overlap and
-    # skip incidental mentions of the platform itself.
-    names = " ".join(ignore)
-    keys = _terms(query, width=2) - _terms(names, width=2)
-    values = _terms(query, width=4) - _terms(names, width=4) - {"vrchat"}
-    if not keys and not values:
-        return []
-    matches = []
-    for fact in facts:
-        key_hits = keys & _terms(str(fact["key"]), width=2)
-        value_hits = values & _terms(str(fact["value"]), width=4)
-        if key_hits or value_hits:
-            rank = (len(key_hits), len(value_hits), fact["updated_at"])
-            matches.append((rank, fact))
-    matches.sort(key=lambda item: item[0], reverse=True)
-    return [fact for _, fact in matches]
-
-
-@lru_cache(maxsize=8)
-def _recall_terms(query: str) -> tuple[str, ...]:
-    return tuple(_terms(query))
-
-
-def _recall_score(text: str, query: str) -> int:
-    text = text.lower()
-    tokens = None
-    score = 0
-    for term in _recall_terms(query):
-        if term not in text:
-            continue
-        if term.isascii():
-            # A handle can touch Chinese punctuation or text, but must not
-            # match part of a longer handle. Tokenize only on candidate hits.
-            if tokens is None:
-                tokens = _TERM_RE.findall(text)
-            count = tokens.count(term)
-        else:
-            count = text.count(term)
-        score += min(count, 2) * len(term)
-    return score
-
-
 class MemoryStore:
     """SQLite archive with recent-window and lightweight lexical recall."""
 
@@ -201,7 +85,7 @@ class MemoryStore:
         self._lock = threading.RLock()
         self._db = sqlite3.connect(str(self.path), check_same_thread=False)
         self._db.row_factory = sqlite3.Row
-        self._db.create_function("recall_score", 2, _recall_score, deterministic=True)
+        self._db.create_function("recall_score", 2, recall_score, deterministic=True)
         with self._lock, self._db:
             self._db.execute("PRAGMA journal_mode=WAL")
             self._db.execute("PRAGMA synchronous=NORMAL")
@@ -601,7 +485,7 @@ class MemoryStore:
         limit: int = 8,
         max_chars: int = 6000,
     ) -> list[MemoryTurn]:
-        if not _recall_terms(query):
+        if not recall_terms(query):
             return []
         selected: list[MemoryTurn] = []
         used = 0
@@ -761,12 +645,13 @@ class MemoryStore:
         # Strip sentence-final particles before deciding whether a short
         # Chinese topic is a single term. Keep three-character phrases intact.
         query = re.sub(r"(?<=[\u3400-\u9fff]{2})[呢吗嘛吧呀啊呐]+(?=\W|$)", "", query)
-        topics = " ".join(sorted(_terms(query) - _terms(" ".join(ignore))))
+        topics = " ".join(sorted(search_terms(query) - search_terms(" ".join(ignore))))
         if not topics:
             return core, []
         candidates = stable + recent if lookup else recent[2:]
-        ranked = sorted(candidates, key=lambda text: _recall_score(text, topics), reverse=True)
-        return core, [note for note in ranked[:3] if _recall_score(note, topics)]
+        scored = ((recall_score(text, topics), text) for text in candidates)
+        ranked = sorted(scored, key=lambda item: item[0], reverse=True)
+        return core, [note for score, note in ranked[:3] if score]
 
     def upsert_thread(
         self,
@@ -851,11 +736,11 @@ class MemoryStore:
         limit: int = 5,
     ) -> list[dict[str, object]]:
         rows = self.list_threads(limit=max(50, limit * 5))
-        if not _recall_terms(query):
+        if not recall_terms(query):
             return rows[: max(1, limit)]
         scored: list[tuple[int, dict[str, object]]] = []
         for row in rows:
-            score = _recall_score(f"{row['thread_key']} {row['topic']} {row['summary']}", query)
+            score = recall_score(f"{row['thread_key']} {row['topic']} {row['summary']}", query)
             if score:
                 scored.append((score, row))
         scored.sort(
@@ -1240,11 +1125,11 @@ class MemoryStore:
                 for fact_id in sorted(references)[:max(1, limit)]
                 if (fact := self.get_fact_by_id(fact_id)) is not None
             ]
-        if not _recall_terms(query):
+        if not recall_terms(query):
             return []
         scored: list[tuple[int, dict[str, object]]] = []
         for fact in self.context_facts():
-            score = _recall_score(f"{fact['key']} {fact['value']}", query)
+            score = recall_score(f"{fact['key']} {fact['value']}", query)
             if score:
                 scored.append((score, fact))
         scored.sort(
@@ -1448,7 +1333,7 @@ class MemoryStore:
         limit: int = 2,
         max_chars: int = 4000,
     ) -> list[MemorySummary]:
-        if not _recall_terms(query):
+        if not recall_terms(query):
             return []
         selected: list[MemorySummary] = []
         used = 0
@@ -1499,7 +1384,7 @@ class MemoryStore:
         wanted = max(1, int(limit))
         scored: list[tuple[int, MemoryTurn]] = []
         for turn in turns:
-            score = _recall_score(turn.user_text + "\n" + turn.assistant_text, query)
+            score = recall_score(turn.user_text + "\n" + turn.assistant_text, query)
             if score:
                 scored.append((score, turn))
         if scored:

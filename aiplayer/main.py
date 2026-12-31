@@ -20,15 +20,15 @@ from concurrent.futures import Future
 from contextlib import contextmanager
 from pathlib import Path
 
-from .audio_monitor import ProcessPlaybackMonitor
 from .brain import ChatClient, DemoLLM, LLMError
 from .config import Language, load_config
-from .logtail import newest_log
 from .osc import VRChatOSC
-from .process_audio import ProcessAudioError, verify_vrchat_osc_target
+from .perception.audio_monitor import ProcessPlaybackMonitor
+from .perception.logtail import newest_log
+from .perception.process_audio import ProcessAudioError, verify_vrchat_osc_target
+from .perception.vision import VisionPerception, VisionError
 from .runtime import Player
-from .tts import TTSError, TtsOutput, list_sapi_voices
-from .vision import VisionPerception, VisionError
+from .speech.tts import TTSError, TtsOutput, list_sapi_voices
 
 
 def _setup_console() -> None:

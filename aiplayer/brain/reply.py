@@ -11,12 +11,12 @@ import time
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
-from .action_plan import MAX_CONTROL_LINE_CHARS, ActionPlan, Guard, parse_control_line
+from ..motion.plan import MAX_CONTROL_LINE_CHARS, ActionPlan, Guard, parse_control_line
 from .motion_request import RELATIVE_STEP, WAVE, WAVE_VERB
 
 if TYPE_CHECKING:
-    from .config import Chatbox
-    from .latency import TurnTrace
+    from ..config import Chatbox
+    from ..latency import TurnTrace
 
 
 # 注意：不要把"……"算作句末。它是拖长音的开头，按它 flush 会推出半截气泡再立刻覆盖，

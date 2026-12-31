@@ -12,7 +12,7 @@ from typing import BinaryIO, Callable
 
 import psutil
 
-from .config import Language
+from ..config import Language
 
 __all__ = [
     "ProcessAudioError",

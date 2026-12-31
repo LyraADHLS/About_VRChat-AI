@@ -9,10 +9,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from ..action_plan import MAX_COORDINATED_POSE_STAGES, MAX_POSE_PAUSES
-from ..config import ARM_AXIS_LABELS, FINGER_CHANNELS, LEG_CHANNELS, Avatar, Identity
-from ..posture import BALANCE_CHANNELS
-from .memory import Memory
+from ..config import Identity
+from ..memory.recall import Memory
+from ..motion.plan import MAX_COORDINATED_POSE_STAGES, MAX_POSE_PAUSES
+from ..motion.posture import BALANCE_CHANNELS
+from ..motion.profile import ARM_AXIS_LABELS, FINGER_CHANNELS, LEG_CHANNELS, Avatar
 
 __all__ = [
     "load_persona",

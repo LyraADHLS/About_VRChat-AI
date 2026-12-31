@@ -19,13 +19,13 @@ from aiplayer.brain.dialogue import parse_tool_request
 from aiplayer.brain.llm import ToolCall, ToolCallRequest
 from aiplayer.config import Vision as VisionConfig, load_config
 from aiplayer.latency import LatencyLog
-from aiplayer.memory_store import MemoryStore
+from aiplayer.memory.photos import Frame, PhotoAlbum, save_request
+from aiplayer.memory.store import MemoryStore
 from aiplayer.osc import VRChatOSC, query_avatar
-from aiplayer.photos import Frame, PhotoAlbum, save_request
+from aiplayer.perception.images import match_scene, scene_key
+from aiplayer.perception.vision import VisionError, VisionObservation, VisionPerception, WindowInfo
 from aiplayer.runtime import Input, Player
-from aiplayer.scene_match import match_scene, scene_key
-from aiplayer.speakers import SpeakerLabel
-from aiplayer.vision import VisionError, VisionObservation, VisionPerception, WindowInfo
+from aiplayer.speech.speakers import SpeakerLabel
 
 
 def jpeg():
@@ -255,7 +255,7 @@ class PhotoTests(unittest.IsolatedAsyncioTestCase):
         owner = SpeakerLabel("小雨", registered=True)
         with (patch.object(p.vision, "capture_image", return_value=current) as capture,
               patch.object(MemoryStore, "photo_image", side_effect=AssertionError("old JPEG read")),
-              patch("aiplayer.photos.match_scene", wraps=match_scene) as compare):
+              patch("aiplayer.memory.photos.match_scene", wraps=match_scene) as compare):
             for question in ("AI，往这儿瞧瞧", "AI，再看一眼", "AI，你好吗"):
                 await p._run_turn([Input(question, "小雨", source="stt", voice_label=owner, addressed=True)])
         self.assertEqual((capture.call_count, compare.call_count, len(p.llm.requests), len(p.llm.captions)), (2, 1, 5, 1))
@@ -359,7 +359,7 @@ class PhotoTests(unittest.IsolatedAsyncioTestCase):
 
         try:
             with (patch.object(p.vision, "capture_image", return_value=data),
-                  patch("aiplayer.photos.match_scene", side_effect=delayed) as compare):
+                  patch("aiplayer.memory.photos.match_scene", side_effect=delayed) as compare):
                 await asyncio.wait_for(p._run_turn([Input("看这边", "你", addressed=True)]), 1.5)
                 compare.assert_called_once()
         finally:
@@ -382,7 +382,7 @@ class PhotoTests(unittest.IsolatedAsyncioTestCase):
             album.frame = Frame(scene_jpeg(flipped=True), Vision.last_capture_at, "")
             return 1
 
-        with patch("aiplayer.photos.asyncio.to_thread", side_effect=changed):
+        with patch("aiplayer.memory.photos.asyncio.to_thread", side_effect=changed):
             self.assertIsNone(await album.associate(frame))
         album.frame = frame
         real_thread = asyncio.to_thread
@@ -393,7 +393,7 @@ class PhotoTests(unittest.IsolatedAsyncioTestCase):
                 return 1
             return await real_thread(fn, *args)
 
-        with patch("aiplayer.photos.asyncio.to_thread", side_effect=deleted):
+        with patch("aiplayer.memory.photos.asyncio.to_thread", side_effect=deleted):
             self.assertIsNone(await album.associate(frame))
         self.assertIsNone(album.last_viewed)
         self.assertFalse(album.index)
@@ -548,7 +548,7 @@ class PhotoTests(unittest.IsolatedAsyncioTestCase):
                 return VisionObservation("旧景")
             return VisionObservation("新景")
 
-        with (patch("aiplayer.vision.find_vrchat_pid", return_value=1),
+        with (patch("aiplayer.perception.vision.find_vrchat_pid", return_value=1),
               patch.object(p.vision, "_describe", side_effect=observe),
               patch.object(p.vision, "_request", return_value="新照片")):
             turn = asyncio.create_task(p._run_turn([Input("看看", "你", addressed=True)]))
@@ -775,7 +775,7 @@ class PhotoTests(unittest.IsolatedAsyncioTestCase):
         capture.find_window.return_value = WindowInfo(1, 1, "VRChat", 0, 0, 128, 96)
         capture.capture_jpeg.return_value = jpeg()
         p.vision = VisionPerception(p.cfg.vision, capture=capture)
-        with (patch("aiplayer.vision.find_vrchat_pid", return_value=1),
+        with (patch("aiplayer.perception.vision.find_vrchat_pid", return_value=1),
               patch.object(p.vision, "_request", return_value="晚霞") as caption,
               patch.object(p.vision, "_describe", side_effect=[
                   VisionObservation("房间一"), VisionObservation("旧照片"), VisionObservation("房间二")

@@ -13,8 +13,8 @@ from scipy.optimize import linprog
 from scipy.spatial.transform import Rotation
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from aiplayer.arm_kinematics import Arm
-from aiplayer.config import ARM_AXIS_KEYS
+from aiplayer.motion.arm_kinematics import Arm
+from aiplayer.motion.profile import ARM_AXIS_KEYS
 
 
 def unit(v):

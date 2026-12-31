@@ -7,19 +7,19 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from aiplayer.action import parse_control_line
 from aiplayer.brain.llm import LLMError
+from aiplayer.brain.motion_request import MotionRequest, preserve_turn_units
+from aiplayer.brain.presence import AttentionFocus, Presence
 from aiplayer.brain.prompt import coordinated_pose_instructions
 from aiplayer.config import Avatar, load_config
-from aiplayer.contact import ContactTarget
 from aiplayer.latency import LatencyLog
-from aiplayer.logtail import LogEvent
-from aiplayer.motion_request import MotionRequest, preserve_turn_units
+from aiplayer.motion.contact import ContactTarget
+from aiplayer.motion.plan import parse_control_line
+from aiplayer.motion.posture import BalanceGoal
 from aiplayer.osc import VRChatOSC
-from aiplayer.posture import BalanceGoal
-from aiplayer.presence import AttentionFocus, Presence
+from aiplayer.perception.logtail import LogEvent
 from aiplayer.runtime import Input, Player, State
-from aiplayer.speakers import SpeakerLabel
+from aiplayer.speech.speakers import SpeakerLabel
 
 
 class ScriptedLlm:

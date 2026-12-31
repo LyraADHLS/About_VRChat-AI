@@ -200,7 +200,9 @@ Game transcripts, events and selected memories may be sent to the configured pro
 | You hear no other players | Check that the profile 1 monitor is running and plays to your headphones. For solo use, restore the Windows default output. |
 | The avatar walks but cannot wave | Check the selected avatar profile and writable arm or gesture parameters. |
 
-For development, `python tests/smoke.py` checks the offline path. For a list of options, run `python -m aiplayer --display-lang en --help`.
+For development, start with [runtime.py](aiplayer/runtime.py) for scheduling. Under `aiplayer/`, `brain/` makes decisions, `motion/` runs them, `perception/` captures game input, `speech/` handles recognition and playback, and `memory/` stores and recalls text and images. See the [source guide](docs/continuous-presence.md#修改代码时从哪里看) for individual files.
+
+Run `python tests/smoke.py` to check the offline path. For a list of options, run `python -m aiplayer --display-lang en --help`.
 
 ## License
 

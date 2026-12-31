@@ -6,7 +6,7 @@ import math
 from dataclasses import dataclass
 from typing import Callable
 
-from .action_plan import HEAD_AXES, MOVE_AXES, ViewSegment
+from .plan import HEAD_AXES, MOVE_AXES, ViewSegment
 
 MEASURED_MOVE_MIN_POWER = 0.16
 STOP_SETTLE_S = 0.40

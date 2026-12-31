@@ -1,4 +1,4 @@
-"""打印日志解析结果，用来校准 aiplayer/logtail.py 里的 PATTERNS。
+"""打印日志解析结果，用来校准 aiplayer/perception/logtail.py 里的 PATTERNS。
 
 第一件该做的事：进 VRChat，让别人在公屏打一句话，然后跑
     python tools/log_probe.py --raw --seconds 120
@@ -16,7 +16,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from aiplayer.config import load_config  # noqa: E402
-from aiplayer.logtail import newest_log, tail_events  # noqa: E402
+from aiplayer.perception.logtail import newest_log, tail_events  # noqa: E402
 
 
 async def _run(config_path: str | None, raw: bool, seconds: float, start_at_end: bool) -> None:

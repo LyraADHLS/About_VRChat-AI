@@ -1,7 +1,7 @@
 """The same reply must mean the same thing at every stream boundary."""
 
+from aiplayer.brain.reply import ReplyDraft, ReplyParts, final_reply
 from aiplayer.latency import TurnTrace
-from aiplayer.reply import ReplyDraft, ReplyParts, final_reply
 
 
 def render(draft: ReplyDraft) -> ReplyParts | None:

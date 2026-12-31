@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from aiplayer.config import load_config  # noqa: E402
-from aiplayer.stt import SttListener  # noqa: E402
+from aiplayer.speech.stt import SttListener  # noqa: E402
 
 
 def main() -> int:

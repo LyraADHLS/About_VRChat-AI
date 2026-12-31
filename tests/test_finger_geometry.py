@@ -6,12 +6,13 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from aiplayer.action import Dispatcher, Guard, parse_body_decision, parse_control_line
 from aiplayer.brain.prompt import motion_control_instructions
 from aiplayer.config import Avatar, Safety
+from aiplayer.motion.controller import Dispatcher
+from aiplayer.motion.plan import Guard, parse_body_decision, parse_control_line
 
 try:
-    from aiplayer.finger_kinematics import FingerModel
+    from aiplayer.motion.finger_kinematics import FingerModel
 except ImportError:
     FingerModel = None
 
@@ -54,7 +55,7 @@ class FingerAxesTests(unittest.IsolatedAsyncioTestCase):
         line = "<<silence right_fingers=500:0.57:-1:-1:1:1:0.71:1/hold>>"
         plan = parse_body_decision(line)
         self.assertEqual(plan, parse_control_line(line))
-        with patch("aiplayer.action.time.monotonic", return_value=100.):
+        with patch("aiplayer.motion.controller.time.monotonic", return_value=100.):
             result = await d.apply(Guard(Safety()).clamp(plan))
             self.assertEqual(result.dispatched, ("right_fingers",))
             d._advance_pose_paths(102.)
@@ -62,11 +63,11 @@ class FingerAxesTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(d._pose_start("right_fingers"), shape)
             self.assertEqual(d._pose_start("left_fingers"), (0.,) * 7)
             self.assertIn("拇指对掌", d.body_state_text())
-        with patch("aiplayer.action.time.monotonic", return_value=102.):
+        with patch("aiplayer.motion.controller.time.monotonic", return_value=102.):
             await d.apply(parse_control_line("<<pose_path=650:right_fingers:-1:keep:1/hold>>"))
             d._advance_pose_paths(104.)
             self.assertEqual(d._pose_start("right_fingers"), (-1., -1., 1., *shape[3:]))
-        with patch("aiplayer.action.time.monotonic", return_value=104.):
+        with patch("aiplayer.motion.controller.time.monotonic", return_value=104.):
             await d.apply(parse_control_line("<<right_fingers=release>>"))
             d._advance_pose_paths(107.)
             self.assertFalse(any(d._pose_start("right_fingers")))
@@ -74,7 +75,7 @@ class FingerAxesTests(unittest.IsolatedAsyncioTestCase):
     async def test_legacy_grip_and_index_keep_their_original_meaning(self):
         for cmd in ("left_fingers=450:0.7:0.3/hold", "pose_path=450:left_fingers:0.7:0.3/hold"):
             d = dispatch(Avatar(body_axes=HANDS))
-            with patch("aiplayer.action.time.monotonic", return_value=100.):
+            with patch("aiplayer.motion.controller.time.monotonic", return_value=100.):
                 await d.apply(parse_control_line(f"<<{cmd}>>"))
                 d._advance_pose_paths(102.)
                 self.assertEqual(d._pose_start("left_fingers"), (.7, .3, .7, .7, .7, 0., 0.))
@@ -133,10 +134,10 @@ class FingerGeometryTests(unittest.IsolatedAsyncioTestCase):
                     data["samples"][i] -= (-1, 1)[side] * .012
         self.path.write_text(json.dumps(data))
         d = dispatch(self.avatar)
-        with patch("aiplayer.action.time.monotonic", return_value=100.):
+        with patch("aiplayer.motion.controller.time.monotonic", return_value=100.):
             await d.apply(parse_control_line("<<right_fingers=600:0:-1:0:0:0:0:0/hold>>"))
             d._advance_pose_paths(102.)
-        with patch("aiplayer.action.time.monotonic", return_value=102.):
+        with patch("aiplayer.motion.controller.time.monotonic", return_value=102.):
             await d.apply(parse_control_line("<<right_fingers=1800:0:1:0:0:0:0:0/hold>>"))
             d._advance_pose_paths(102.9)
             pose = d._pose_start("right_fingers")
@@ -147,7 +148,7 @@ class FingerGeometryTests(unittest.IsolatedAsyncioTestCase):
         d = dispatch(self.avatar)
         plan = parse_body_decision("<<silence left_fingers=650:pinch:index:0:-1/hold:1800>>")
         original = plan.body_paths["left_fingers"]
-        with patch("aiplayer.action.time.monotonic", return_value=100.):
+        with patch("aiplayer.motion.controller.time.monotonic", return_value=100.):
             reply = await d.apply(plan)
             self.assertEqual(reply.dispatched, ("left_fingers",))
             d._advance_pose_paths(101.4)

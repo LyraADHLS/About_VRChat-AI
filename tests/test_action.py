@@ -8,14 +8,14 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
-from aiplayer.action import Dispatcher
-from aiplayer.action_plan import ActionPlan, Guard, PoseKeyframe, PoseStage, ViewSegment, parse_control_line
 from aiplayer.brain.prompt import build_system, motion_control_instructions
 from aiplayer.config import Avatar, Chatbox, Osc, Safety
-from aiplayer.contact import ContactAction, ContactControl, ContactTarget
+from aiplayer.motion.contact import ContactAction, ContactControl, ContactTarget
+from aiplayer.motion.controller import Dispatcher
+from aiplayer.motion.plan import ActionPlan, Guard, PoseKeyframe, PoseStage, ViewSegment, parse_control_line
+from aiplayer.motion.posture import foot_placement_steps
+from aiplayer.motion.trajectory import sample_pose_frame
 from aiplayer.osc import VRChatOSC
-from aiplayer.posture import foot_placement_steps
-from aiplayer.trajectory import sample_pose_frame
 
 
 class ContinuationTests(unittest.TestCase):
@@ -112,7 +112,7 @@ class ActionControlTests(unittest.TestCase):
                 now += delay + (.002, .002, .15, .0)[len(waits) - 1]
 
             try:
-                with patch("aiplayer.action.time") as clock, patch.object(d, "_wait_motion_tick", wait):
+                with patch("aiplayer.motion.controller.time") as clock, patch.object(d, "_wait_motion_tick", wait):
                     clock.monotonic.side_effect = lambda: now
                     await d.apply(parse_control_line("<<pose_path=700:waist:0.4/hold>>"))
                     with self.assertRaises(asyncio.CancelledError):
@@ -174,7 +174,7 @@ class ActionControlTests(unittest.TestCase):
                     raise asyncio.CancelledError
 
             try:
-                with patch("aiplayer.action.time.monotonic", side_effect=lambda: now), \
+                with patch("aiplayer.motion.controller.time.monotonic", side_effect=lambda: now), \
                      patch.object(dispatcher, "_wait_motion_tick", tick):
                     await dispatcher.apply(parse_control_line("<<balance=0:0 pose_path=400:waist:0.3/hold:200>>"))
                     with self.assertRaises(asyncio.CancelledError):
@@ -206,7 +206,7 @@ class ActionControlTests(unittest.TestCase):
                     dispatcher._motion_tick(now, now - .04)
 
             try:
-                with patch("aiplayer.action.time.monotonic", side_effect=lambda: now):
+                with patch("aiplayer.motion.controller.time.monotonic", side_effect=lambda: now):
                     await dispatcher.apply(parse_control_line(f"<<balance=0:0 pose_path=900:{held}/hold>>"))
                     advance()
                     address = "/avatar/parameters/" + param
@@ -264,7 +264,7 @@ class ActionControlTests(unittest.TestCase):
         async def scenario():
             try:
                 start = 1000.0
-                with patch("aiplayer.action.time.monotonic", return_value=start):
+                with patch("aiplayer.motion.controller.time.monotonic", return_value=start):
                     plan = Guard(safety).clamp(parse_control_line(
                         "<<silence head=right:soft:100 move=right:normal:500>>"
                     ))
@@ -297,7 +297,7 @@ class ActionControlTests(unittest.TestCase):
                     dispatcher._advance_balance(now, .04, pose_now=now)
                 velocity = dispatcher._pose_velocity["left"][1][0]
                 self.assertGreater(velocity, 0)
-                with patch("aiplayer.action.time.monotonic", return_value=now):
+                with patch("aiplayer.motion.controller.time.monotonic", return_value=now):
                     await dispatcher.apply(parse_control_line("<<silence pose_path=600:left_arm:0.65>>"))
                 _, start, frames = dispatcher._pose_paths["left"]
                 self.assertGreater(start[0], 0)
@@ -323,7 +323,7 @@ class ActionControlTests(unittest.TestCase):
                 samples.append(dispatcher._pose_start("left") + dispatcher._pose_start("right"))
 
             try:
-                with patch("aiplayer.action.time.monotonic", side_effect=lambda: now):
+                with patch("aiplayer.motion.controller.time.monotonic", side_effect=lambda: now):
                     dispatcher.start_posture_control()
                     hold = "hold" if explicit else "hold:300"
                     await dispatcher.apply(parse_control_line(f"<<right_arm=600:0.4:0.35:0.1/{hold}>>"))
@@ -410,7 +410,7 @@ class ActionControlTests(unittest.TestCase):
                     dispatcher._advance_pose_paths(dispatcher._sample_pose_time(now))
                 self.assertGreater(dispatcher._pose_time(now), start)
                 before_contact = dispatcher._pose_velocity["left"][1][0]
-                with patch("aiplayer.action.time.monotonic", return_value=now):
+                with patch("aiplayer.motion.controller.time.monotonic", return_value=now):
                     await dispatcher.apply(parse_control_line("<<silence contact=chest>>"))
                 control = dispatcher._contact.hands["left"][1]
                 self.assertAlmostEqual(control.velocity[0], before_contact * 1000)
@@ -420,7 +420,7 @@ class ActionControlTests(unittest.TestCase):
                     dispatcher._sample_pose_time(now)
                     dispatcher._advance_contact(now, .05)
                 self.assertLess(control.velocity[0], 0)
-                with patch("aiplayer.action.time.monotonic", return_value=now):
+                with patch("aiplayer.motion.controller.time.monotonic", return_value=now):
                     await dispatcher.apply(parse_control_line("<<silence contact=off>>"))
                 self.assertLess(dispatcher._pose_paths["left"][2][0].start_velocity[0], 0)
             finally:
@@ -440,7 +440,7 @@ class ActionControlTests(unittest.TestCase):
                 start = time.monotonic()
 
                 def tick(now, *, grounded=True):
-                    with patch("aiplayer.action.time.monotonic", return_value=now):
+                    with patch("aiplayer.motion.controller.time.monotonic", return_value=now):
                         dispatcher.note_avatar_parameter("Grounded", grounded)
                         power = dispatcher._walk.horizontal
                         velocity = math.copysign(max(0.0, abs(power) - .1) * 3.33, power)
@@ -449,7 +449,7 @@ class ActionControlTests(unittest.TestCase):
                         dispatcher._advance_motion(now)
 
                 tick(start)
-                with patch("aiplayer.action.time.monotonic", return_value=start):
+                with patch("aiplayer.motion.controller.time.monotonic", return_value=start):
                     receipt = await dispatcher.apply(plan)
                 self.assertEqual(receipt.dispatched, ("move",))
                 move = dispatcher._walk.goal
@@ -463,7 +463,7 @@ class ActionControlTests(unittest.TestCase):
 
                 now = start + 3
                 tick(now)
-                with patch("aiplayer.action.time.monotonic", return_value=now):
+                with patch("aiplayer.motion.controller.time.monotonic", return_value=now):
                     await dispatcher.apply(plan)
                 move = dispatcher._walk.goal
                 tick(now + .04)
@@ -495,7 +495,7 @@ class ActionControlTests(unittest.TestCase):
                 start, _, _ = dispatcher._pose_paths["foot_lift"]
                 for i in range(70):
                     now = start + i / 30
-                    with patch("aiplayer.action.time.monotonic", return_value=now):
+                    with patch("aiplayer.motion.controller.time.monotonic", return_value=now):
                         dispatcher._advance_pose_paths(now)
                         dispatcher.note_avatar_parameter("Grounded", True)
                         dispatcher.note_avatar_parameter("RightGround", .17 if i >= 11 else .10)
@@ -534,7 +534,7 @@ class ActionControlTests(unittest.TestCase):
                 def tick(seconds, **readings):
                     now = start + seconds
                     sensor_levels.update((name, value) for name, value in readings.items() if name in avatar.body_sensors)
-                    with patch("aiplayer.action.time.monotonic", return_value=now):
+                    with patch("aiplayer.motion.controller.time.monotonic", return_value=now):
                         for name, value in (readings | sensor_levels).items():
                             dispatcher.note_avatar_parameter(name, value)
                         dispatcher._advance_contact(now, 1 / 30)
@@ -601,7 +601,7 @@ class ActionControlTests(unittest.TestCase):
                 def tick(seconds, **readings):
                     now = start + seconds
                     sensor_levels.update(readings)
-                    with patch("aiplayer.action.time.monotonic", return_value=now):
+                    with patch("aiplayer.motion.controller.time.monotonic", return_value=now):
                         for name, value in sensor_levels.items():
                             dispatcher.note_avatar_parameter(name, value)
                         dispatcher._advance_contact(now, 0.033)
@@ -682,7 +682,7 @@ class ActionControlTests(unittest.TestCase):
             dispatcher = Dispatcher(osc, avatar, Safety())
             now = 1000.0
             try:
-                with patch("aiplayer.action.time.monotonic", side_effect=lambda: now):
+                with patch("aiplayer.motion.controller.time.monotonic", side_effect=lambda: now):
                     for depth, knee in ((.55, .72), (.86, .75)):
                         result = await dispatcher.apply(parse_control_line(
                             f"<<balance=0:0 pose_path=1200:pelvis:0:-0.0078:{depth}"
@@ -887,7 +887,7 @@ class ActionControlTests(unittest.TestCase):
             following = parse_control_line("<<pose_path=600:right_arm:0.35:0.4:0.1/hold>>").pose_path
             try:
                 for index, delay_fraction in enumerate((.5, 1.1)):
-                    with patch("aiplayer.action.time.monotonic", return_value=1000 + 10 * index):
+                    with patch("aiplayer.motion.controller.time.monotonic", return_value=1000 + 10 * index):
                         await dispatcher.apply(start, offer_pose_continuation=True)
                     handoff = dispatcher._pose_handoff
                     assert handoff is not None
@@ -899,7 +899,7 @@ class ActionControlTests(unittest.TestCase):
                         wall = min(late, wall + .033)
                         dispatcher._advance_pose_paths(dispatcher._sample_pose_time(wall))
                     current = dispatcher._pose_start("right")
-                    with patch("aiplayer.action.time.monotonic", return_value=late):
+                    with patch("aiplayer.motion.controller.time.monotonic", return_value=late):
                         outcome = dispatcher.queue_pose_continuation(handoff.started, following)
                         dispatcher._advance_pose_handoff(late)
                     if delay_fraction < 1:
@@ -924,7 +924,7 @@ class ActionControlTests(unittest.TestCase):
             dispatcher = Dispatcher(osc, avatar, Safety())
             wall = 1000.
             try:
-                with patch("aiplayer.action.time.monotonic", return_value=wall):
+                with patch("aiplayer.motion.controller.time.monotonic", return_value=wall):
                     await dispatcher.apply(parse_control_line("<<right_arm=800:0.6:0.5:0.3>>"))
                 pose_time = dispatcher._sample_pose_time(wall)
                 for gap, expected in (
@@ -950,7 +950,7 @@ class ActionControlTests(unittest.TestCase):
             avatar = Avatar(right_arm_axes=("Lift", "Bend", "Wrist"), motion_tick_ms=33)
             dispatcher = Dispatcher(osc, avatar, Safety(), on_pose_continue=lambda *_: None)
             try:
-                with patch("aiplayer.action.time.monotonic", return_value=1000.0):
+                with patch("aiplayer.motion.controller.time.monotonic", return_value=1000.0):
                     await dispatcher.apply(parse_control_line(
                         "<<pose_path=600:right_arm:0.65:0.25:0/hold:2100>>"
                     ), offer_pose_continuation=True)
@@ -958,7 +958,7 @@ class ActionControlTests(unittest.TestCase):
                 assert handoff is not None
 
                 def tick(wall: float) -> None:
-                    with patch("aiplayer.action.time.monotonic", return_value=wall):
+                    with patch("aiplayer.motion.controller.time.monotonic", return_value=wall):
                         pose_now = dispatcher._sample_pose_time(wall)
                         dispatcher._advance_pose_handoff(pose_now)
                         dispatcher._advance_pose_paths(pose_now)
@@ -978,7 +978,7 @@ class ActionControlTests(unittest.TestCase):
                 self.assertGreaterEqual(dispatcher._pose_time(resumed), predicted - 1e-9)
                 self.assertLess(before - dispatcher._pose_start("right")[0], .15)
                 self.assertGreater(resumed, handoff.release_end)
-                with patch("aiplayer.action.time.monotonic", return_value=resumed):
+                with patch("aiplayer.motion.controller.time.monotonic", return_value=resumed):
                     self.assertGreater(dispatcher.motion_horizon(), resumed)
                     following = parse_control_line("<<pose_path=600:right_arm:0.5:0.4:0/hold>>").pose_path
                     self.assertEqual(dispatcher.queue_pose_continuation(handoff.started, following), "")
@@ -1105,7 +1105,7 @@ class ActionControlTests(unittest.TestCase):
             now = 1000.0
             samples = []
             try:
-                with patch("aiplayer.action.time.monotonic", side_effect=lambda: now):
+                with patch("aiplayer.motion.controller.time.monotonic", side_effect=lambda: now):
                     await dispatcher.apply(parse_control_line("<<balance=0:0.55 right_arm=500:1:0.6:0:1/hold>>"))
                     for frame in range(180):
                         if frame == 45:
@@ -1144,7 +1144,7 @@ class ActionControlTests(unittest.TestCase):
             dispatcher = Dispatcher(osc, avatar, Safety())
             now = 1000.0
             try:
-                with patch("aiplayer.action.time.monotonic", side_effect=lambda: now):
+                with patch("aiplayer.motion.controller.time.monotonic", side_effect=lambda: now):
                     for sign in (1, -1):
                         result = await dispatcher.apply(parse_control_line(
                             f"<<balance=0:0 pose_path=900:torso:{sign * .45}:0.1/hold>>"))
@@ -1192,7 +1192,7 @@ class ActionControlTests(unittest.TestCase):
                             self.assertGreater(hip * knees, 0)
 
             try:
-                with patch("aiplayer.action.time.monotonic", side_effect=lambda: now):
+                with patch("aiplayer.motion.controller.time.monotonic", side_effect=lambda: now):
                     await settle("<<balance=0:0 pose_path=800:waist:0.5/hold>>")
                     self.assertLess(dispatcher._pose_start("pelvis")[0], -.1)
                     await settle("<<pose_path=900:pelvis:0.45:0:0.1/hold>>")
@@ -1344,7 +1344,7 @@ class ActionControlTests(unittest.TestCase):
                     dispatcher._advance_balance(start + frame * .033, .033)
                 self.assertGreater(dispatcher._pose_start("pelvis")[0], .3)
 
-                with patch("aiplayer.action.time.monotonic", return_value=start + 3):
+                with patch("aiplayer.motion.controller.time.monotonic", return_value=start + 3):
                     await dispatcher.apply(parse_control_line("<<pose_path=650:pelvis:-0.5:0:0/hold:750>>"))
                 started, _, frames = dispatcher._pose_paths["pelvis"]
                 self.assertTrue(frames[-1].settle_into_standing)
@@ -1450,7 +1450,7 @@ class ActionControlTests(unittest.TestCase):
                 samples.append(tuple(dispatcher._pose_start(k)[0] for k in ("right", "waist", "pelvis")))
 
             try:
-                with patch("aiplayer.action.time.monotonic", side_effect=lambda: now):
+                with patch("aiplayer.motion.controller.time.monotonic", side_effect=lambda: now):
                     await dispatcher.apply(parse_control_line(
                         "<<pose_path=800:right_arm:0.8+waist:0.8+pelvis:-0.8/hold>>"))
                     for i in range(11):
@@ -1483,7 +1483,7 @@ class ActionControlTests(unittest.TestCase):
             dispatcher = Dispatcher(osc, avatar, Safety(torso_max_power=.45))
             now = 1000.0
             try:
-                with patch("aiplayer.action.time.monotonic", side_effect=lambda: now):
+                with patch("aiplayer.motion.controller.time.monotonic", side_effect=lambda: now):
                     await dispatcher.apply(parse_control_line(
                         "<<pose_path=400:right_arm:1:0.5:0+waist:-0.45/hold>>"))
                     for i in range(11):
@@ -1535,7 +1535,7 @@ class ActionControlTests(unittest.TestCase):
             now = 1000.0
             samples = []
             try:
-                with patch("aiplayer.action.time.monotonic", side_effect=lambda: now):
+                with patch("aiplayer.motion.controller.time.monotonic", side_effect=lambda: now):
                     for command, ticks in (("800:waist:0.6/hold", 33),
                                            ("1440:waist:0.39/600:waist:0.48/hold", 170)):
                         result = await dispatcher.apply(parse_control_line(f"<<pose_path={command}>>"))
@@ -1571,7 +1571,7 @@ class ActionControlTests(unittest.TestCase):
                 before = dispatcher._pose_start("right")[0]
                 dispatcher._advance_pose_paths(dispatcher._sample_pose_time(handoff))
                 current = dispatcher._pose_start("right")[0]
-                with patch("aiplayer.action.time.monotonic", return_value=handoff):
+                with patch("aiplayer.motion.controller.time.monotonic", return_value=handoff):
                     await dispatcher.apply(parse_control_line(next_command))
                 dispatcher._advance_pose_paths(handoff)
                 self.assertEqual(dispatcher._pose_start("right")[0], current)
@@ -1625,7 +1625,7 @@ class ActionControlTests(unittest.TestCase):
             dispatcher = Dispatcher(osc, avatar, Safety(allow_move=True))
             wall = 1000.0
             try:
-                with patch("aiplayer.action.time.monotonic", side_effect=lambda: wall):
+                with patch("aiplayer.motion.controller.time.monotonic", side_effect=lambda: wall):
                     await dispatcher.apply(parse_control_line("<<pose_path=600:pelvis:0:0:0.8/hold>>"))
                     dispatcher._advance_pose_paths(wall + 1)
                     wall += 1.1
@@ -1871,7 +1871,7 @@ class ActionControlTests(unittest.TestCase):
         dispatcher.note_avatar_parameter("HandNearHip", True, observed_at=observed)
         self.assertIn("「右手靠近右胯」最近回读有命中", dispatcher.body_state_text())
 
-        with patch("aiplayer.action.time.monotonic", return_value=observed + 5):
+        with patch("aiplayer.motion.controller.time.monotonic", return_value=observed + 5):
             self.assertIn("当前接触未知", dispatcher.body_state_text())
         dispatcher.note_avatar_parameter("HandNearHip", 0.0)
         self.assertIn("「右手靠近右胯」最近回读无命中", dispatcher.body_state_text())
@@ -1889,7 +1889,7 @@ class ActionControlTests(unittest.TestCase):
         async def scenario() -> None:
             try:
                 dispatcher.start_idle_arms(lambda: "")
-                with patch("aiplayer.action.random.random", side_effect=(0.5, 0.8)):
+                with patch("aiplayer.motion.controller.random.random", side_effect=(0.5, 0.8)):
                     dispatcher._idle_arm()
                     started, _, frames = dispatcher._pose_paths["right"]
                     self.assertLess(dispatcher._arm_idle_timer.when() - started, frames[0].duration_ms / 1000 + 1.4)

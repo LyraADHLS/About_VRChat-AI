@@ -20,7 +20,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from aiplayer.config import Tts, _load_secret, _load_secret_value
-from aiplayer.tts import TTSError, TtsOutput, _sentence_pair
+from aiplayer.speech.tts import TTSError, TtsOutput, _sentence_pair
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -209,7 +209,7 @@ class TtsProviderTests(unittest.TestCase):
                     release.wait(3)
 
             output._gpt_sovits_audio, output._play = synth, play
-            with patch("aiplayer.tts.time", wraps=time) as clock:
+            with patch("aiplayer.speech.tts.time", wraps=time) as clock:
                 clock.monotonic.side_effect = lambda: time.monotonic() + elapsed
                 self.assertTrue(output.start())
                 try:

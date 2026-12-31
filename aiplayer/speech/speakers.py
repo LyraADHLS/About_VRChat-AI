@@ -15,7 +15,7 @@ from itertools import combinations
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from .config import Language
+from ..config import Language
 
 if TYPE_CHECKING:
     import numpy as np

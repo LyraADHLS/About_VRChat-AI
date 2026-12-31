@@ -13,7 +13,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from aiplayer.voice_activity import SILERO_SHA256, SILERO_URL
+from aiplayer.speech.voice_activity import SILERO_SHA256, SILERO_URL
 
 MODEL_NAME = "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17"
 MODEL_URL = (

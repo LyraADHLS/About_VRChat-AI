@@ -12,19 +12,19 @@ import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable
 
-from ..action_plan import ActionPlan, Guard
-from ..motion_request import SINGLE_YAW_REQUEST
-from ..reply import ReplyParts, normalize_text, split_reply, voice_units
+from ..memory.recall import Memory
+from ..motion.plan import ActionPlan, Guard
 from .llm import ChatClient, LLMError, OutputTruncated, ToolCallRequest
-from .memory import Memory
+from .motion_request import SINGLE_YAW_REQUEST
 from .prompt import build_messages
+from .reply import ReplyParts, normalize_text, split_reply, voice_units
 
 if TYPE_CHECKING:
-    from ..config import Avatar
-    from ..conversation import DialogueInput
     from ..latency import TurnTrace
-    from ..memory_store import Photo
-    from ..photos import PhotoAlbum
+    from ..memory.photos import PhotoAlbum
+    from ..memory.store import Photo
+    from ..motion.profile import Avatar
+    from .conversation import DialogueInput
 
 
 LOOK_SCENE_TOOL = {

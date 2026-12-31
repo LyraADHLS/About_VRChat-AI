@@ -10,8 +10,8 @@ from unittest.mock import patch
 import numpy as np
 
 from aiplayer.config import Language, Stt
-from aiplayer.process_audio import ProcessAudioError
-from aiplayer.stt import (
+from aiplayer.perception.process_audio import ProcessAudioError
+from aiplayer.speech.stt import (
     STTError,
     SttListener,
     infer_language_from_text,
@@ -112,7 +112,7 @@ class SenseVoiceTests(unittest.TestCase):
 
     def test_default_capture_does_not_open_speakers_when_no_game_matches(self) -> None:
         listener = SttListener(Stt(), output_dir=Path("."), logger=lambda _: None)
-        with patch("aiplayer.process_audio.find_vrchat_pid", side_effect=ProcessAudioError("no game")) as select, \
+        with patch("aiplayer.perception.process_audio.find_vrchat_pid", side_effect=ProcessAudioError("no game")) as select, \
                 patch.object(listener, "_resolve_loopback") as speakers:
             with self.assertRaisesRegex(STTError, "no game"):
                 listener._open_capture()
@@ -121,8 +121,8 @@ class SenseVoiceTests(unittest.TestCase):
 
     def test_failed_helper_closes_without_switching_to_speakers(self) -> None:
         listener = SttListener(Stt(), output_dir=Path("."), logger=lambda _: None)
-        with patch("aiplayer.process_audio.find_vrchat_pid", return_value=42), \
-                patch("aiplayer.process_audio.ProcessLoopbackSource") as helper, \
+        with patch("aiplayer.perception.process_audio.find_vrchat_pid", return_value=42), \
+                patch("aiplayer.perception.process_audio.ProcessLoopbackSource") as helper, \
                 patch.object(listener, "_resolve_loopback") as speakers:
             helper.return_value.start.side_effect = ProcessAudioError("helper failed")
             with self.assertRaisesRegex(STTError, "helper failed"):

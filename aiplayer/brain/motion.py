@@ -5,11 +5,11 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from typing import Callable
 
-from ..action_plan import MAX_CONTROL_LINE_CHARS, ActionPlan, parse_body_decision, pose_path_problem
-from ..config import Avatar
 from ..latency import TurnTrace
-from ..motion_request import preserve_turn_units
+from ..motion.plan import MAX_CONTROL_LINE_CHARS, ActionPlan, parse_body_decision, pose_path_problem
+from ..motion.profile import Avatar
 from .llm import ChatClient
+from .motion_request import preserve_turn_units
 from .prompt import POSE_PATH_SYNTAX, motion_control_instructions
 
 

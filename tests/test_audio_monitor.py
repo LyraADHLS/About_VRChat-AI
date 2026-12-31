@@ -7,9 +7,9 @@ from pathlib import Path
 
 import numpy as np
 
-from aiplayer.audio_monitor import ProcessPlaybackMonitor, decode_process_packet
 from aiplayer.config import AudioMonitor
-from aiplayer.process_audio import ProcessAudioError, ProcessAudioFormat
+from aiplayer.perception.audio_monitor import ProcessPlaybackMonitor, decode_process_packet
+from aiplayer.perception.process_audio import ProcessAudioError, ProcessAudioFormat
 
 
 class _FakeSource:

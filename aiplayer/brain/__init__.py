@@ -1,7 +1,7 @@
 """大脑：人设、上下文组装、云 API 调用。"""
 
+from ..memory.recall import Memory
 from .llm import ChatClient, DemoLLM, LLMError
-from .memory import Memory
 from .prompt import (
     build_messages,
     build_system,

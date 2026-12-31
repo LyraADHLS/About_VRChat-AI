@@ -135,7 +135,7 @@ DeepSeek currently enables images only on `deepseek-flash`; `deepseek-v4-pro`
 does not support Vision. Thinking mode is disabled for the real-time path so a
 short output budget cannot be consumed entirely by internal reasoning.
 
-The capture implementation is in `aiplayer/vision.py`. It uses Windows Graphics
+[Capture](../aiplayer/perception/vision.py) runs separately from [local image matching and cropping](../aiplayer/perception/images.py). It uses Windows Graphics
 Capture by HWND first, then FFmpeg `gdigrab`, then `PrintWindow` with
 `PW_RENDERFULLCONTENT`. There is no desktop-crop fallback: if all
 window-specific methods fail, the request fails rather than silently observing

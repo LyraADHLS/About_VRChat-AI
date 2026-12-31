@@ -11,15 +11,15 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
-from aiplayer.action import parse_control_line
+from aiplayer.brain.presence import AttentionFocus, PreparingSpeech
 from aiplayer.config import Avatar, load_config
 from aiplayer.latency import LatencyLog, PlaybackTrace
-from aiplayer.logtail import LogEvent
+from aiplayer.motion.plan import parse_control_line
 from aiplayer.osc import VRChatOSC
-from aiplayer.presence import AttentionFocus, PreparingSpeech
+from aiplayer.perception.logtail import LogEvent
 from aiplayer.runtime import Input, Player
-from aiplayer.tts import PlaybackProgress
-from aiplayer.voice_activity import SpeechTiming
+from aiplayer.speech.tts import PlaybackProgress
+from aiplayer.speech.voice_activity import SpeechTiming
 
 
 class Conversation:
@@ -170,7 +170,7 @@ class LiveSession(unittest.IsolatedAsyncioTestCase):
         p.memory.add("上间房里的暗号", "昨天约好过")
         p.feed("请后退两步")
         old = p.inputs.get_nowait()
-        from aiplayer.stt import SttListener
+        from aiplayer.speech.stt import SttListener
         p._stt_listener = SttListener(p.cfg.stt, output_dir=Path("."))
         p._stt_listener._callback = p._on_stt_transcript
         self.change_room(p)
@@ -228,7 +228,7 @@ class LiveSession(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(p.latency._recent[1]["previous_voice_wait_ms"])
 
     async def test_correction_replaces_only_unheard_answer_and_its_gesture(self):
-        from aiplayer.tts import TtsOutput
+        from aiplayer.speech.tts import TtsOutput
 
         # The two-second window measures the handoff to the fake synthesizer.
         # Keep the HTTP library's first import outside that window.

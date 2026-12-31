@@ -9,7 +9,7 @@ import pytest
 
 from aiplayer.config import Stt
 from aiplayer.latency import TurnTrace
-from aiplayer.voice_activity import SpeechSegmenter, SpeechTiming, load_silero
+from aiplayer.speech.voice_activity import SpeechSegmenter, SpeechTiming, load_silero
 from tools import setup_sensevoice
 
 

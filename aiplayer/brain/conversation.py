@@ -6,16 +6,15 @@ import asyncio
 import re
 import time
 from dataclasses import dataclass, field
-
 from typing import TYPE_CHECKING
 
 from .motion_request import BODY_RESULT_QUESTION, MotionRequest
 
 if TYPE_CHECKING:
+    from ..speech.speakers import SpeakerLabel
+    from ..speech.tts import PlaybackProgress
+    from ..speech.voice_activity import SpeechTiming
     from .presence import AttentionFocus
-    from .speakers import SpeakerLabel
-    from .tts import PlaybackProgress
-    from .voice_activity import SpeechTiming
 
 
 _BODY_REPORT_REQUEST = re.compile(

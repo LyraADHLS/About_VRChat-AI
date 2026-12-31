@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass
 from math import hypot
 
-from .posture import PostureController
+from .posture import follow_axis
 
 DIGITS = ("thumb", "index", "middle", "ring", "little")
 DIGIT_LABELS = ("拇指", "食指", "中指", "无名指", "小指")
@@ -179,7 +179,7 @@ class ContactControl:
         goal = self._desired
         values = []
         for axis, (old, speed, new) in enumerate(zip(self.pose, self.velocity, goal)):
-            value, speed = PostureController._follow(old, speed, new, dt)
+            value, speed = follow_axis(old, speed, new, dt)
             bounded = max(0.0 if axis < 2 else -1.0, min(1.0, value))
             values.append((bounded, speed if value == bounded else 0.0))
         self.pose, self.velocity = tuple(value[0] for value in values), tuple(value[1] for value in values)

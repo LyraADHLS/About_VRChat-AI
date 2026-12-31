@@ -10,13 +10,13 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Callable
 
-from ..memory_store import fact_reference_ids
+from .search import fact_reference_ids
 
 if TYPE_CHECKING:
-    from ..action_plan import ActionPlan
-    from ..conversation import Input
+    from ..brain.conversation import Input
     from ..latency import TurnTrace
-    from .memory import Memory
+    from ..motion.plan import ActionPlan
+    from .recall import Memory
 
 
 _MEMORY_NUMBER_WITHOUT_TARGET = re.compile(

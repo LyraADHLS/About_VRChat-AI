@@ -16,18 +16,18 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
-from aiplayer.action import parse_control_line
 from aiplayer.brain.llm import ToolCall, ToolCallRequest
-from aiplayer.brain.memory import Memory
-from aiplayer.brain.memory_edit import MemoryEditor
 from aiplayer.brain.prompt import build_messages, build_system, load_settings, search_settings
 from aiplayer.brain.reflection import parse_summary_payload, summarize_batch
 from aiplayer.config import Avatar, Identity, Language, MemoryConfig, load_config
 from aiplayer.latency import LatencyLog, TurnTrace
-from aiplayer.memory_store import MemoryStore, MemoryTurn
+from aiplayer.memory.edit import MemoryEditor
+from aiplayer.memory.recall import Memory
+from aiplayer.memory.store import MemoryStore, MemoryTurn
+from aiplayer.motion.plan import parse_control_line
 from aiplayer.osc import VRChatOSC
 from aiplayer.runtime import Input, Player
-from aiplayer.speakers import SpeakerLabel
+from aiplayer.speech.speakers import SpeakerLabel
 
 ROOT = Path(__file__).resolve().parents[1]
 

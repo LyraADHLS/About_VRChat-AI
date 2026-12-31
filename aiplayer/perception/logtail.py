@@ -18,7 +18,7 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .config import Perception
+from ..config import Perception
 
 __all__ = ["LogEvent", "classify", "newest_log", "tail_events", "PATTERNS"]
 

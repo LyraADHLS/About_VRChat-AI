@@ -5,16 +5,16 @@ import unittest
 from contextlib import contextmanager
 from unittest.mock import patch
 
-from aiplayer.action import Dispatcher
-from aiplayer.action_plan import ActionPlan, Guard, PoseStage, parse_control_line
 from aiplayer.config import Avatar, Chatbox, Osc, Safety
+from aiplayer.motion.controller import Dispatcher
+from aiplayer.motion.plan import ActionPlan, Guard, PoseStage, parse_control_line
 from aiplayer.osc import VRChatOSC
 
 
 @contextmanager
 def manual_clock(controller, start=100.):
     """Advance this controller explicitly, leaving the asyncio clock alone."""
-    with patch.object(controller, "_start_motion"), patch("aiplayer.action.time") as wall:
+    with patch.object(controller, "_start_motion"), patch("aiplayer.motion.controller.time") as wall:
         wall.monotonic.return_value = start
         yield wall.monotonic
 

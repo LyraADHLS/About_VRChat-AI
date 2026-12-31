@@ -10,7 +10,7 @@ from aiplayer.brain import build_system
 from aiplayer.brain.llm import _demo_reply
 from aiplayer.config import Avatar, Language, Tts
 from aiplayer.main import parse_args
-from aiplayer.tts import TtsOutput
+from aiplayer.speech.tts import TtsOutput
 
 
 class EnglishModeTests(unittest.TestCase):
@@ -51,7 +51,7 @@ class EnglishModeTests(unittest.TestCase):
                 tts = TtsOutput(Tts(enabled=True, voice=configured, playback=False), log.append,
                                 language=Language(display=display, speech=speech))
                 try:
-                    with patch("aiplayer.tts.os.name", "nt"), patch("aiplayer.tts.list_sapi_voices", return_value=installed):
+                    with patch("aiplayer.speech.tts.os.name", "nt"), patch("aiplayer.speech.tts.list_sapi_voices", return_value=installed):
                         self.assertEqual(tts.start(), expected is not None)
                     if expected is None:
                         self.assertFalse(tts.started)

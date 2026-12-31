@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Callable
 
 if TYPE_CHECKING:
-    from .latency import TurnTrace
+    from ..latency import TurnTrace
     from .tts import TtsItem, TtsOutput
 
 

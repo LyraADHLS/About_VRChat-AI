@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from aiplayer.config import load_config
-from aiplayer.stt import SttListener
+from aiplayer.speech.stt import SttListener
 
 
 PLAYER = r"""

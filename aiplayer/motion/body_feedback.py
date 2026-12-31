@@ -9,8 +9,8 @@ from __future__ import annotations
 import math
 from typing import Container, Iterator, Mapping
 
-from .action_plan import PoseValues
-from .config import ARM_AXIS_LABELS, FINGER_CHANNELS, LEG_CHANNELS, Avatar
+from .plan import PoseValues
+from .profile import ARM_AXIS_LABELS, FINGER_CHANNELS, LEG_CHANNELS, Avatar
 from .trajectory import map_travel
 from .turning import AngleTurn
 

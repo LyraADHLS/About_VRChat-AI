@@ -166,6 +166,17 @@ def foot_placement_steps(
     return steps
 
 
+def follow_axis(value: float, speed: float, target: float, dt: float, *, rate: float = 3.7) -> tuple[float, float]:
+    """Use the same critically damped spring for balance, gaze and hand contact."""
+    error = value - target
+    decay = math.exp(-rate * dt)
+    travel = (speed + rate * error) * dt
+    value = target + (error + travel) * decay
+    speed = (speed - rate * travel) * decay
+    if abs(value - target) < 0.0006 and abs(speed) < 0.001:
+        return target, 0.0
+    return value, speed
+
 @dataclass(frozen=True)
 class BalanceGoal:
     bias: float = 0.0
@@ -198,18 +209,6 @@ class PostureController:
         self._transfer_depth = -0.11
 
     @staticmethod
-    def _follow(value: float, speed: float, target: float, dt: float, *, rate: float = 3.7) -> tuple[float, float]:
-        # A critically damped spring preserves velocity across goal changes.
-        error = value - target
-        decay = math.exp(-rate * dt)
-        travel = (speed + rate * error) * dt
-        value = target + (error + travel) * decay
-        speed = (speed - rate * travel) * decay
-        if abs(value - target) < 0.0006 and abs(speed) < 0.001:
-            return target, 0.0
-        return value, speed
-
-    @staticmethod
     def expressive_target(
         target: tuple[float, ...], standing: tuple[float, ...], cap: float, active: tuple[bool, ...],
     ) -> tuple[float, ...]:
@@ -226,8 +225,8 @@ class PostureController:
         Only the free neck uses this resting target. Camera input is independent.
         """
         attention = .43 + .2 * self._listening if self.enabled and self.goal.enabled else 0.
-        self._neck_yaw = self._follow(*self._neck_yaw, -attention * yaw, dt, rate=9.)
-        self._neck_pitch = self._follow(*self._neck_pitch, 1.65 * attention * pitch, dt, rate=9.)
+        self._neck_yaw = follow_axis(*self._neck_yaw, -attention * yaw, dt, rate=9.)
+        self._neck_pitch = follow_axis(*self._neck_pitch, 1.65 * attention * pitch, dt, rate=9.)
         return self._neck_yaw[0], self._neck_pitch[0]
 
     def step(
@@ -239,7 +238,7 @@ class PostureController:
     ) -> dict[str, tuple[float, ...]]:
         self._time += dt
         self._listening += (float(listening) - self._listening) * -math.expm1(-3.0 * dt)
-        self._voice = self._follow(*self._voice, voice_level, dt, rate=8.)
+        self._voice = follow_axis(*self._voice, voice_level, dt, rate=8.)
         bias, sway = self.goal.bias, self.goal.sway
         breath = math.sin(self._time * 1.52)
         active = self.enabled and self.goal.enabled and not walking
@@ -278,15 +277,15 @@ class PostureController:
         free = activity * (1 - min(1., contact))
         # A ready reply opens the chest slightly, then releases into actual
         # speech. No new gesture, weight transfer or timer for a slow synthesis.
-        self._preparation = self._follow(*self._preparation, free if preparing and not listening else 0., dt, rate=5.)
+        self._preparation = follow_axis(*self._preparation, free if preparing and not listening else 0., dt, rate=5.)
         ready = self._preparation[0]
         energy = free * (.8 * self._openness + 1.15 * self._voice[0])
-        self._expression = self._follow(*self._expression, min(1., energy), dt, rate=5.)
-        self._lead = self._follow(*self._lead, self._leading_side, dt, rate=3.5)
+        self._expression = follow_axis(*self._expression, min(1., energy), dt, rate=5.)
+        self._lead = follow_axis(*self._lead, self._leading_side, dt, rate=3.5)
         expression, lead = self._expression[0], self._lead[0]
-        self._shift, self._shift_speed = self._follow(self._shift, self._shift_speed, shift, dt)
-        self._load, self._load_speed = self._follow(self._load, self._load_speed, load, dt)
-        self._depth, self._depth_speed = self._follow(self._depth, self._depth_speed, depth, dt)
+        self._shift, self._shift_speed = follow_axis(self._shift, self._shift_speed, shift, dt)
+        self._load, self._load_speed = follow_axis(self._load, self._load_speed, load, dt)
+        self._depth, self._depth_speed = follow_axis(self._depth, self._depth_speed, depth, dt)
         # An authored hip trajectory is already interpolated. The legs need
         # the support side of this sample, not a second spring's delayed copy.
         support = self._shift if pelvis is None else max(-1.0, min(1.0, pelvis[0] / PELVIS_SHIFT_LIMIT))
@@ -295,12 +294,12 @@ class PostureController:
         weight = self._shift
         flex = max(0.0, self._load) * hip_scale
         # The upper body follows the support change through the waist and shoulders.
-        self._chest_shift, self._chest_shift_speed = self._follow(
+        self._chest_shift, self._chest_shift_speed = follow_axis(
             self._chest_shift, self._chest_shift_speed, weight, dt, rate=6.0,
         )
         pitch = (-1.4 * self._depth + 0.30 * flex + 0.035 * sway * breath
                  + .28 * expression + .22 * sway * self._listening - .10 * ready)
-        self._chest_pitch, self._chest_pitch_speed = self._follow(
+        self._chest_pitch, self._chest_pitch_speed = follow_axis(
             self._chest_pitch, self._chest_pitch_speed, pitch, dt, rate=6.0,
         )
         waist_shift = 0.55 * weight + 0.45 * self._chest_shift
@@ -338,9 +337,9 @@ class PostureController:
 
         # An arm can start or finish a path in one tick. Its contribution to
         # the shoulders and free hand must ease in and out independently.
-        self._left_load = self._follow(*self._left_load, left_effort, dt, rate=12.0)
-        self._right_load = self._follow(*self._right_load, right_effort, dt, rate=12.0)
-        self._arm_sway = self._follow(*self._arm_sway, sway, dt, rate=12.0)
+        self._left_load = follow_axis(*self._left_load, left_effort, dt, rate=12.0)
+        self._right_load = follow_axis(*self._right_load, right_effort, dt, rate=12.0)
+        self._arm_sway = follow_axis(*self._arm_sway, sway, dt, rate=12.0)
         left_effort, right_effort, sway = self._left_load[0], self._right_load[0], self._arm_sway[0]
 
         def relaxed_arm(side: int, other_effort: float) -> tuple[float, ...]:

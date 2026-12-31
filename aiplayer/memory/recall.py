@@ -12,7 +12,8 @@ from collections import OrderedDict, deque
 from datetime import datetime
 from math import isfinite
 
-from ..memory_store import MemoryStore, RuntimeSession, profile_fact_slot, related_facts
+from .search import profile_fact_slot, related_facts
+from .store import MemoryStore, RuntimeSession
 
 
 class Memory:

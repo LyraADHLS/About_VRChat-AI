@@ -19,13 +19,13 @@ from aiplayer.brain.llm import ToolCall, ToolCallRequest
 from aiplayer.config import Vision, load_config
 from aiplayer.latency import LatencyLog
 from aiplayer.osc import VRChatOSC
-from aiplayer.runtime import Input, Player
-from aiplayer.vision import (
+from aiplayer.perception.vision import (
     VisionError,
     VisionPerception,
     WindowCapture,
     WindowInfo,
 )
+from aiplayer.runtime import Input, Player
 
 ROOT = Path(__file__).resolve().parents[1]
 

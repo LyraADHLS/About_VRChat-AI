@@ -13,9 +13,10 @@ from collections.abc import Callable, Sequence
 from typing import Any
 
 from ..config import Config
-from ..memory_store import MemoryTurn, profile_fact_slot
+from ..memory.recall import Memory
+from ..memory.search import profile_fact_slot
+from ..memory.store import MemoryTurn
 from .llm import ChatClient
-from .memory import Memory
 from .prompt import load_persona, load_settings
 
 # A conservative rejection check on both the source and its proposed public wording.

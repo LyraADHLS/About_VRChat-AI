@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from aiplayer.config import load_config
-from aiplayer.memory_store import MemoryStore
+from aiplayer.memory.store import MemoryStore
 
 
 def _stamp(value: float) -> str:

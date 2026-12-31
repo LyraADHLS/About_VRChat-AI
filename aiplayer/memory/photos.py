@@ -9,10 +9,11 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
 
-from .config import Language
-from .memory_store import MemoryStore, Photo, _recall_score
-from .scene_match import match_scene, scene_key
-from .vision import VisionError, portrait_region
+from ..config import Language
+from ..perception import VisionError
+from ..perception.images import match_scene, portrait_region, scene_key
+from .search import recall_score
+from .store import MemoryStore, Photo
 
 
 # A write needs a present-tense request in the operator's own words. Neither
@@ -185,7 +186,7 @@ class PhotoAlbum:
                 continue
             content = " ".join((photo.title, photo.place, photo.description))
             # Explicit lookups can name a single visible object, e.g. “桥”.
-            score = int(query in content) if explicit and len(query) == 1 else _recall_score(content, clues)
+            score = int(query in content) if explicit and len(query) == 1 else recall_score(content, clues)
             if score > best:
                 matches.clear()
                 best = score

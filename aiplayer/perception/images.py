@@ -1,9 +1,11 @@
-"""Compare the layout of a live view with saved scenes, entirely on device."""
+"""Crop an existing frame and match saved scenes without opening a game window."""
 
 from __future__ import annotations
 
 import io
 from heapq import nsmallest
+
+from . import VisionError
 
 try:
     from PIL import Image, ImageFilter
@@ -19,6 +21,24 @@ _Y_MASK = int.from_bytes(b"\xcc" * _EDGE_BYTES)
 # Unary levels make XOR count the *difference* between two colour levels.
 _LEVELS = bytes((1 << (value // 32)) - 1 for value in range(256))
 _COLOURS = 6 * 4 * 3
+
+
+def portrait_region(jpeg: bytes, region: str) -> bytes:
+    """Keep only the operator-selected rectangle. Never fall back to a full frame."""
+    if Image is None:
+        raise VisionError("保存外观需要 Pillow")
+    try:
+        left, top, right, bottom = map(int, region.split(","))
+    except ValueError as exc:
+        raise ValueError("请指定截图中的左,上,右,下四个像素坐标") from exc
+    with Image.open(io.BytesIO(jpeg)) as source:
+        if not (0 <= left < right <= source.width and 0 <= top < bottom <= source.height):
+            raise ValueError(f"选区超出截图范围 {source.width}×{source.height}")
+        portrait = source.crop((left, top, right, bottom)).convert("RGB")
+        portrait.thumbnail((768, 768))
+        output = io.BytesIO()
+        portrait.save(output, format="JPEG", quality=94)
+        return output.getvalue()
 
 
 def _has_detail(shape: int) -> bool:

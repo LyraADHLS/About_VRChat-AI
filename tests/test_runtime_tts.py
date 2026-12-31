@@ -12,13 +12,13 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 
-from aiplayer.action import ActionPlan, parse_body_decision, parse_control_line
 from aiplayer.brain.llm import OutputTruncated
+from aiplayer.brain.reply import split_reply
 from aiplayer.config import Avatar, load_config
 from aiplayer.latency import LatencyLog, TurnTrace
-from aiplayer.logtail import LogEvent
+from aiplayer.motion.plan import ActionPlan, parse_body_decision, parse_control_line
 from aiplayer.osc import VRChatOSC
-from aiplayer.reply import split_reply
+from aiplayer.perception.logtail import LogEvent
 from aiplayer.runtime import (
     Input,
     Player,

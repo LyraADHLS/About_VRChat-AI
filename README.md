@@ -235,6 +235,7 @@ python -m pytest -q
 
 | 想查看 | 文档 |
 | --- | --- |
+| 修改代码从哪里开始 | [模块分工与代码入口](docs/continuous-presence.md#修改代码时从哪里看) |
 | Avatar 参数怎么映射 | [Avatar 配置字段](avatar_profiles/README.md) |
 | 动作如何与对话衔接 | [持续在场与行事循环](docs/continuous-presence.md) |
 | 语音服务如何接入 | [GPT-SoVITS 接入](docs/gpt-sovits-local.md) |

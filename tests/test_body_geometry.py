@@ -9,19 +9,20 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from aiplayer.action import ActionPlan, Dispatcher, Guard, parse_control_line
 from aiplayer.brain.prompt import motion_control_instructions
 from aiplayer.config import Avatar, Safety, load_config
-from aiplayer.contact import PalmGoal
 from aiplayer.latency import LatencyLog
-from aiplayer.osc import query_motion_parameters
-from aiplayer.posture import (
+from aiplayer.motion.contact import PalmGoal
+from aiplayer.motion.controller import Dispatcher
+from aiplayer.motion.plan import ActionPlan, Guard, parse_control_line
+from aiplayer.motion.posture import (
     BalanceGoal, PostureController, balance_origin, foot_placement_steps, support_transfer, support_waypoint,
 )
+from aiplayer.osc import query_motion_parameters
 
 try:
     import numpy as np
-    from aiplayer.arm_kinematics import ArmModel
+    from aiplayer.motion.arm_kinematics import ArmModel
 except ImportError:
     np = None
 
@@ -45,7 +46,7 @@ class BalanceTests(unittest.IsolatedAsyncioTestCase):
                 d._advance_posture(at, at, 1 / 60)
                 d._publish_motion()
 
-        with patch("aiplayer.action.time.monotonic", side_effect=lambda: at):
+        with patch("aiplayer.motion.controller.time.monotonic", side_effect=lambda: at):
             await d.apply(parse_control_line("<<pose_path=600:torso:0.4:0.5/hold>>"))
             tick(120)
             yaw, pitch = d._pose_start("neck")
@@ -107,7 +108,7 @@ class BalanceTests(unittest.IsolatedAsyncioTestCase):
                     d._advance_posture(now, d._sample_pose_time(now), .012)
                     return d._pose_start("torso")[1]
 
-                with patch("aiplayer.action.time.monotonic", side_effect=lambda: now):
+                with patch("aiplayer.motion.controller.time.monotonic", side_effect=lambda: now):
                     await d.apply(parse_control_line("<<pose_path=800:torso:0:.5/hold:400/release>>"))
                     for _ in range(200):
                         pitch = sample()
@@ -210,7 +211,7 @@ class BalanceTests(unittest.IsolatedAsyncioTestCase):
         d = Dispatcher(osc, avatar, Safety(allow_move=True))
         d._start_motion = Mock()
         samples = []
-        with patch("aiplayer.action.time.monotonic", side_effect=lambda: now):
+        with patch("aiplayer.motion.controller.time.monotonic", side_effect=lambda: now):
             for command, ticks in timeline:
                 self.assertFalse((await d.apply(parse_control_line(f"<<{command}>>"))).blocked)
                 for _ in range(ticks):
@@ -394,7 +395,7 @@ class BalanceTests(unittest.IsolatedAsyncioTestCase):
         d = Dispatcher(Mock(), avatar, Safety())
         self.assertTrue({"Twist", "Lean", "Drop", "Knee", "Grip"} <= set(d.motion_feedback_parameters))
         self.assertNotIn("", d.motion_feedback_parameters)
-        with patch("aiplayer.action.time.monotonic", return_value=25.):
+        with patch("aiplayer.motion.controller.time.monotonic", return_value=25.):
             d.note_avatar_parameter("Drop", 1., observed_at=24.)
             self.assertNotIn("预计比直立时下沉", d.body_state_text())
             d.note_avatar_parameter("Drop", .6, observed_at=24.9)
@@ -446,7 +447,7 @@ class BalanceTests(unittest.IsolatedAsyncioTestCase):
                     d._motion_tick(now, now - .012)
                     return tuple(params.get(k, 0.) for k in ("Side", "Drop", "RA", "K"))
 
-                with patch("aiplayer.action.time.monotonic", side_effect=lambda: now):
+                with patch("aiplayer.motion.controller.time.monotonic", side_effect=lambda: now):
                     await d.apply(parse_control_line("<<idle=active balance=0.7:0>>"))
                     for _ in range(180):
                         side, drop, ankle, _ = tick()
@@ -487,7 +488,7 @@ class BalanceTests(unittest.IsolatedAsyncioTestCase):
                     return (d._pose_start(swing)[3], d._pose_start(planted)[3],
                             abs(d._pose_start("foot_lift")[0]), d._pose_start("pelvis")[2])
 
-                with patch("aiplayer.action.time.monotonic", side_effect=lambda: now):
+                with patch("aiplayer.motion.controller.time.monotonic", side_effect=lambda: now):
                     step = parse_control_line(f"<<pose_path=1000:{swing}:0:0:0:.65/900:{planted}:0:0:0:.65/hold>>")
                     self.assertFalse((await d.apply(step)).blocked)
                     old = sample()
@@ -527,7 +528,7 @@ class BalanceTests(unittest.IsolatedAsyncioTestCase):
                         d._motion_tick(now, now - .012)
                         yield tuple(params.get(k, 0.) for k in ("Drop", "K", "RK"))
 
-                with patch("aiplayer.action.time.monotonic", side_effect=lambda: now):
+                with patch("aiplayer.motion.controller.time.monotonic", side_effect=lambda: now):
                     self.assertFalse((await d.apply(squat)).blocked)
                     list(sample(interruption))
                     self.assertFalse((await d.apply(lift)).blocked)
@@ -563,7 +564,7 @@ class BalanceTests(unittest.IsolatedAsyncioTestCase):
                         d._motion_tick(now, now - .012)
                         yield tuple(values.get(k, 0.) for k in ("Drop", "K", "RK", "Waist"))
 
-                with patch("aiplayer.action.time.monotonic", side_effect=lambda: now):
+                with patch("aiplayer.motion.controller.time.monotonic", side_effect=lambda: now):
                     await d.apply(parse_control_line("<<idle=active balance=.6:0>>"))
                     list(sample(180))
                     path = f"700:waist:.3/hold:400/{lift}/hold:600/{crouch}/hold:600/{rise}/hold:600"
@@ -714,7 +715,7 @@ class BalanceTests(unittest.IsolatedAsyncioTestCase):
                 d._advance_pose_handoff(pose)
                 d._advance_posture(now, pose, .012)
 
-            with patch("aiplayer.action.time.monotonic", side_effect=lambda: now):
+            with patch("aiplayer.motion.controller.time.monotonic", side_effect=lambda: now):
                 await d.apply(parse_control_line("<<idle=active balance=0.8:0.1>>"))
                 for _ in range(150):
                     tick()
@@ -785,7 +786,7 @@ class BalanceTests(unittest.IsolatedAsyncioTestCase):
                 d._advance_motion(now, elapsed=.012)
                 d._advance_posture(now, pose, .012)
 
-        with patch("aiplayer.action.time.monotonic", side_effect=lambda: now):
+        with patch("aiplayer.motion.controller.time.monotonic", side_effect=lambda: now):
             await d.apply(parse_control_line("<<idle=active balance=0.8:0>>"))
             tick(160)
             self.assertGreater(d._pose_start("pelvis")[0], .08)
@@ -832,7 +833,7 @@ class BalanceTests(unittest.IsolatedAsyncioTestCase):
         d = Dispatcher(Mock(), avatar, Safety())
         d._start_motion = Mock()
         now = 10.
-        with patch("aiplayer.action.time.monotonic", side_effect=lambda: now):
+        with patch("aiplayer.motion.controller.time.monotonic", side_effect=lambda: now):
             result = await d.apply(parse_control_line(
                 "<<pose_path=900:left_leg:0:0:0:0.32/hold:450/900:left_leg:0:0:0:0/hold:240/"
                 "900:right_leg:0:0:0:0.28/hold:450>>"))
@@ -867,7 +868,7 @@ class BalanceTests(unittest.IsolatedAsyncioTestCase):
             if direct:
                 command = ("<<pelvis=1200:0:0:0.8/hold:800 left_leg=1200:0.4:0.75:0.1/hold:800 "
                            f"right_leg=1200:0.4:{knee}:0.1/hold:800>>")
-            with patch("aiplayer.action.time.monotonic", return_value=10.):
+            with patch("aiplayer.motion.controller.time.monotonic", return_value=10.):
                 self.assertFalse((await dispatcher.apply(parse_control_line(command))).blocked)
             frames = []
             for tick in range(190):
@@ -901,7 +902,7 @@ class YawTests(unittest.IsolatedAsyncioTestCase):
         return Guard(self.safety).clamp(parse_control_line(f"<<head={value}>>"))
 
     async def start(self, command):
-        with patch("aiplayer.action.time.monotonic", return_value=10.):
+        with patch("aiplayer.motion.controller.time.monotonic", return_value=10.):
             return await self.d.apply(self.turn(command))
 
     def test_angle_is_not_a_timed_head_pulse_or_delayed_speech_cue(self):
@@ -950,7 +951,7 @@ class YawTests(unittest.IsolatedAsyncioTestCase):
                     self.d._advance_motion(10 + i * .012)
                 self.assertLess(self.d._look.vertical, -.3)
                 self.d.note_avatar_parameter("AngularY", 0., observed_at=10.16)
-                with patch("aiplayer.action.time.monotonic", return_value=10.16):
+                with patch("aiplayer.motion.controller.time.monotonic", return_value=10.16):
                     plan = Guard(self.safety).clamp(parse_control_line(f"<<{command}>>"))
                     receipt = await self.d.apply(plan)
                 self.assertTrue(receipt.any_dispatched)
@@ -976,7 +977,7 @@ class YawTests(unittest.IsolatedAsyncioTestCase):
             self.d._start_motion = Mock()
             yaw = await self.simulate_turn(-90, lambda s: 175 * s, lag=2)
             self.d.note_avatar_parameter("AngularY", 0., observed_at=14.)
-            with patch("aiplayer.action.time.monotonic", return_value=14.):
+            with patch("aiplayer.motion.controller.time.monotonic", return_value=14.):
                 await self.d.apply(self.turn("right:180deg"))
                 await self.d.apply(self.turn("center"))
             self.assertFalse(path.exists())
@@ -1005,7 +1006,7 @@ class YawTests(unittest.IsolatedAsyncioTestCase):
     async def simulate_turn(self, target, speed, lag, start=10.):
         self.d.note_avatar_parameter("AngularY", 0., observed_at=start)
         side = "right" if target > 0 else "left"
-        with patch("aiplayer.action.time.monotonic", return_value=start):
+        with patch("aiplayer.motion.controller.time.monotonic", return_value=start):
             response = await self.d.apply(self.turn(f"{side}:{abs(target)}deg"))
         self.assertTrue(response.any_dispatched)
         self.assertFalse(response.confirmed)
@@ -1351,7 +1352,7 @@ class PalmTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("实际指尖位置未知", d.body_state_text())
 
     def test_frame_intent_uses_only_capable_avatars_and_the_requested_kind_of_heart(self):
-        from aiplayer.motion_request import MotionRequest, target_steps
+        from aiplayer.brain.motion_request import MotionRequest, target_steps
         avatar = self.frame_avatar()
         plan = parse_control_line("<<palms=frame:index:2200>>")
         wrong = parse_control_line("<<pose_path=800:left_arm:.4:.5+right_arm:.4:.5/hold:600>>")
@@ -1467,7 +1468,7 @@ class PalmTests(unittest.IsolatedAsyncioTestCase):
         self.assertAlmostEqual(hold.goal.targets[0].tip_local[1], -.1)
         self.assertAlmostEqual(hold.measured_goal.targets[0].tip_local[1], -.08)
         self.assertAlmostEqual(hold.measured_goal.targets[1].tip_local[1], -.06)
-        with patch("aiplayer.action.time.monotonic", return_value=at):
+        with patch("aiplayer.motion.controller.time.monotonic", return_value=at):
             self.assertIn("右手（参数回读估计）", d.body_state_text())
         d.note_avatar_parameter(names[1], -.1, observed_at=at)
         self.assertFalse(d.feedback.arm(at, fingers=("left_fingers",)))
@@ -1495,7 +1496,7 @@ class PalmTests(unittest.IsolatedAsyncioTestCase):
             d.note_avatar_parameter(key, 1., observed_at=at - .15)
         d._observe_palms(at, at)
         self.assertFalse(hold.measured)
-        with patch("aiplayer.action.time.monotonic", return_value=at):
+        with patch("aiplayer.motion.controller.time.monotonic", return_value=at):
             self.assertIn("左手（控制器发出值估计）", d.body_state_text())
             for key in names:
                 d.note_avatar_parameter(key, 1., observed_at=at)
@@ -1547,7 +1548,7 @@ class PalmTests(unittest.IsolatedAsyncioTestCase):
         model = avatar.arm_model
         d = Dispatcher(Mock(), avatar, Safety())
         d._start_motion = Mock()
-        with patch("aiplayer.action.time") as clock:
+        with patch("aiplayer.motion.controller.time") as clock:
             clock.monotonic.return_value = 10.
             await d.apply(parse_control_line(
                 "<<pose_path=1000:left_arm:0.6:1:0.5:0:0+right_arm:0.6:1:0.5:0:0/hold>>"))
@@ -1674,7 +1675,7 @@ class PalmTests(unittest.IsolatedAsyncioTestCase):
         model = avatar.arm_model
         start = (.21, .45, .2, .0, .0, .0)
         d._pose_values["right"] = (.1, .3, 0., 0., 0.)
-        with patch("aiplayer.action.time.monotonic", return_value=30.):
+        with patch("aiplayer.motion.controller.time.monotonic", return_value=30.):
             d.note_avatar_sample(dict(zip(model.parameters[6:], start)), observed_at=29.95)
             receipt = await d.apply(plan)
         self.assertEqual(receipt.dispatched, ("palms",), receipt)
@@ -1708,7 +1709,7 @@ class PalmTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn("palms", result.dispatched)
 
     def test_clasp_intent_checks_the_measured_goal_before_spending_a_solve(self):
-        from aiplayer.motion_request import MotionRequest
+        from aiplayer.brain.motion_request import MotionRequest
         request = MotionRequest.parse(["双手合十"])
         for control in ("palms=20:1500", "palms=both:up:1500", "pose_path=500:left_arm:.5:.6:0+right_arm:.5:.6:0"):
             with self.subTest(control=control):
@@ -1929,7 +1930,7 @@ class PalmTests(unittest.IsolatedAsyncioTestCase):
     async def test_changing_finger_shape_interrupts_the_relaxed_palm_estimate(self):
         await self.d.apply(parse_control_line("<<palms=0:2000>>"))
         goal = self.d._palm_hold
-        with patch("aiplayer.action.time.monotonic", return_value=goal.arrival + .2):
+        with patch("aiplayer.motion.controller.time.monotonic", return_value=goal.arrival + .2):
             await self.d.apply(parse_control_line("<<pose_path=400:left_fingers:0.7:0.6>>"))
         self.d._advance_posture(goal.arrival + .3, goal.arrival + .3, .02)
         self.assertIsNone(self.d._palm_hold)
@@ -1960,7 +1961,7 @@ class PalmTests(unittest.IsolatedAsyncioTestCase):
                 self.d._advance_posture(at+.02, at+.02, .02)
                 self.d._advance_posture(goal.end+.01, goal.end+.01, .02)
                 self.d._advance_posture(goal.end+4, goal.end+4, .02)
-                with patch("aiplayer.action.time.monotonic", return_value=goal.end+4):
+                with patch("aiplayer.motion.controller.time.monotonic", return_value=goal.end+4):
                     status = self.d.body_state_text()
                     self.assertIn("上次双掌间距目标5厘米", status)
                     self.assertIn("保持期间按参数回读估计" if observed else "保持期间缺完整回读", status)
@@ -1979,7 +1980,7 @@ class PalmTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(glance.dispatched, ("gaze",))
             return function(*args)
 
-        with patch("aiplayer.action.asyncio.to_thread", side_effect=glance_while_solving):
+        with patch("aiplayer.motion.controller.asyncio.to_thread", side_effect=glance_while_solving):
             receipt = await dispatcher.apply(parse_control_line("<<palms=5:1300>>"))
         self.assertEqual(receipt.dispatched, ("palms",))
         self.assertFalse(receipt.blocked)
@@ -1989,7 +1990,7 @@ class PalmTests(unittest.IsolatedAsyncioTestCase):
             await self.d.apply(ActionPlan(idle="still"))
             return function(*args)
 
-        with patch("aiplayer.action.asyncio.to_thread", side_effect=stop_while_solving):
+        with patch("aiplayer.motion.controller.asyncio.to_thread", side_effect=stop_while_solving):
             receipt = await self.d.apply(parse_control_line("<<palms=0:1300>>"))
         self.assertIn(("palms", "superseded"), receipt.blocked)
         self.assertFalse(receipt.any_dispatched)

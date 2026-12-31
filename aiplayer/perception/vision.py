@@ -26,7 +26,9 @@ try:
 except ImportError:
     Image = ImageStat = None
 
-from .config import Vision
+from ..config import Vision
+from ..paths import expand_path
+from . import VisionError
 from .process_audio import ProcessAudioError, find_vrchat_pid
 
 __all__ = [
@@ -38,28 +40,6 @@ __all__ = [
 ]
 
 _MAX_RESPONSE_BYTES = 4 * 1024 * 1024
-
-
-class VisionError(RuntimeError):
-    """Window capture or visual inference failed."""
-
-
-def portrait_region(jpeg: bytes, region: str) -> bytes:
-    """Keep only the operator-selected rectangle. Never fall back to a full frame."""
-    if Image is None:
-        raise VisionError("保存外观需要 Pillow")
-    try:
-        left, top, right, bottom = map(int, region.split(","))
-    except ValueError as exc:
-        raise ValueError("请指定截图中的左,上,右,下四个像素坐标") from exc
-    with Image.open(io.BytesIO(jpeg)) as source:
-        if not (0 <= left < right <= source.width and 0 <= top < bottom <= source.height):
-            raise ValueError(f"选区超出截图范围 {source.width}×{source.height}")
-        portrait = source.crop((left, top, right, bottom)).convert("RGB")
-        portrait.thumbnail((768, 768))
-        output = io.BytesIO()
-        portrait.save(output, format="JPEG", quality=94)
-        return output.getvalue()
 
 
 @dataclass(frozen=True)
@@ -460,7 +440,7 @@ class WindowCapture:
     def _ffmpeg(self) -> str:
         configured = self.cfg.ffmpeg.strip()
         if configured:
-            path = Path(os.path.expandvars(os.path.expanduser(configured)))
+            path = expand_path(configured)
             if path.is_file():
                 return str(path)
             raise VisionError(f"配置的 FFmpeg 不存在：{path}")
