@@ -4,7 +4,7 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from .action import ActionPlan
+    from .action_plan import ActionPlan
 
 
 @dataclass(frozen=True)

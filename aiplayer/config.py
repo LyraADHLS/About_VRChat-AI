@@ -209,6 +209,7 @@ class Stt:
     min_speech_ms: int = 300
     silence_ms: int = 1000
     max_utterance_s: float = 30.0
+    vad_model: str = ".local/stt/silero_vad.onnx"
     vad_threshold: float = 0.018
     speaker_label: str = "环境音频"
     speaker_model: str = ""

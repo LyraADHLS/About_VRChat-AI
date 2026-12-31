@@ -10,14 +10,14 @@ import time
 import warnings
 import wave
 import uuid
-from collections import deque
 from functools import lru_cache
 from math import gcd
 from pathlib import Path
 from typing import Callable
 
-from .config import Language, Stt
+from .config import Language, Stt, expand_path
 from .speakers import SpeakerLabel, Speakers
+from .voice_activity import SpeechSegmenter, SpeechTiming, Utterance, load_silero
 
 __all__ = [
     "STTError",
@@ -83,8 +83,9 @@ class SttListener:
         self._started = False
         self._thread: threading.Thread | None = None
         self._capture_thread: threading.Thread | None = None
-        self._segments: queue.Queue = queue.Queue(maxsize=8)
-        self._callback: Callable[[str, str, SpeakerLabel | None], None] | None = None
+        self._segments: queue.Queue[Utterance | None] = queue.Queue(maxsize=8)
+        self._callback: Callable[..., None] | None = None
+        self._vad = None
         self._room = 0
         self._loop: asyncio.AbstractEventLoop | None = None
         self._speaker_error_at = float("-inf")
@@ -106,9 +107,11 @@ class SttListener:
         return self._started
 
     def start(
-        self, callback: Callable[[str, str, SpeakerLabel | None], None], *,
+        self, callback: Callable[..., None], *,
         loop: asyncio.AbstractEventLoop | None = None,
+        with_timing: bool = False,
     ) -> bool:
+        """Deliver text, language, speaker and optionally the capture timeline."""
         if self._stop.is_set() and any(thread and thread.is_alive() for thread in (self._thread, self._capture_thread)):
             return False
         if self._started:
@@ -116,7 +119,7 @@ class SttListener:
         if not self.cfg.enabled:
             return False
         self._stop.clear()
-        self._callback = callback
+        self._callback = callback if with_timing else lambda text, lang, speaker, timing: callback(text, lang, speaker)
         self._loop = loop
         self._started = True
         self._segments = queue.Queue(maxsize=8)
@@ -128,11 +131,12 @@ class SttListener:
         self._thread.start()
         return True
 
-    def _deliver(self, room: int, text: str, language: str, speaker: SpeakerLabel | None) -> None:
+    def _deliver(self, room: int, text: str, language: str, speaker: SpeakerLabel | None,
+                 timing: SpeechTiming | None = None) -> None:
         # Check the capture generation on the consumer thread, even if the event
         # loop switched rooms after recognition and before this callback ran.
         if room == self._room and not self._stop.is_set() and self._callback is not None:
-            self._callback(text, language, speaker)
+            self._callback(text, language, speaker, timing)
 
     def reset_room(self) -> None:
         """Invalidate old queued and in-flight audio without reopening the device."""
@@ -192,6 +196,14 @@ class SttListener:
             self._started = False
             return
 
+        self._vad = None
+        if self.cfg.vad_model:
+            try:
+                self._vad = load_silero(expand_path(self.cfg.vad_model))
+            except Exception as exc:
+                self._log(self._language.ui("[stt] 人声模型不可用，使用音量检测：",
+                                            "[stt] Using energy detection, VAD unavailable: ") + str(exc))
+
         if self.cfg.speaker_model:
             try:
                 if not self.cfg.speaker_model_path.is_file():
@@ -222,24 +234,23 @@ class SttListener:
                     continue
                 if segment is None:
                     break
-                room, audio = segment
+                room = segment.room
                 if room != self._room:
                     continue
                 try:
                     self._transcribing = True
-                    audio_seconds = len(audio) / max(
-                        1, int(self._capture_sample_rate)
-                    )
+                    audio_seconds = len(segment.audio) / segment.sample_rate
                     started = time.monotonic()
-                    audio = self._audio_at_16k(np, audio)
+                    audio = self._audio_at_16k(np, segment.audio, segment.sample_rate)
                     text, language = self._transcribe(model, np, audio)
-                    elapsed_ms = int(
-                        (time.monotonic() - started) * 1000
-                    )
+                    transcribed = time.monotonic()
+                    elapsed_ms = int((transcribed - started) * 1000)
                     if room != self._room:
                         continue
                     if text and self._callback is not None:
                         speaker = self._identify(audio)
+                        timing = SpeechTiming(segment.started, segment.ended, segment.segmented,
+                                              started, transcribed, time.monotonic())
                         if room != self._room or self._stop.is_set():
                             continue
                         note = self.speakers.unidentified_reason if self.speakers and speaker is None else ""
@@ -248,9 +259,9 @@ class SttListener:
                             f"[stt] Transcribed {audio_seconds:.1f}s in {elapsed_ms}ms" + (" (unknown speaker)" if note else ""),
                         ))
                         if self._loop is None:
-                            self._deliver(room, text, language, speaker)
+                            self._deliver(room, text, language, speaker, timing)
                         else:
-                            self._loop.call_soon_threadsafe(self._deliver, room, text, language, speaker)
+                            self._loop.call_soon_threadsafe(self._deliver, room, text, language, speaker, timing)
                     else:
                         self._log(self._language.ui(f"[stt] 未识别或已过滤 {elapsed_ms}ms ({audio_seconds:.1f}s 音频)",
                                            f"[stt] No transcript for {audio_seconds:.1f}s ({elapsed_ms}ms)"))
@@ -300,7 +311,7 @@ class SttListener:
         self._capture_sample_rate = max(8000, int(self.cfg.sample_rate))
         self._log(
             self._language.ui("[stt] 正在监听整个播放设备：", "[stt] Capturing the entire playback device: ")
-            + f"{speaker.name} (VAD={self.cfg.vad_threshold:g})"
+            + speaker.name
         )
         return microphone
 
@@ -327,7 +338,7 @@ class SttListener:
             self._language.ui("[stt] 正在监听进程：", "[stt] Listening to ")
             + f"{self.cfg.process_name} pid={pid} "
             f"format={audio_format.sample_rate}Hz/{audio_format.channels}ch/"
-            f"{audio_format.bits_per_sample}bit (VAD={self.cfg.vad_threshold:g})"
+            f"{audio_format.bits_per_sample}bit"
         )
 
     def _capture_loop(self, microphone, np) -> None:
@@ -343,7 +354,6 @@ class SttListener:
                 ) as recorder:
                     self._consume_audio_blocks(
                         self._speaker_blocks(recorder, np),
-                        np,
                         self._capture_sample_rate,
                     )
         except Exception as exc:
@@ -362,7 +372,7 @@ class SttListener:
                     if self._stop.is_set():
                         break
                     previous_error = ""
-                    self._consume_audio_blocks(self._process_blocks(source, np), np, self._capture_sample_rate)
+                    self._consume_audio_blocks(self._process_blocks(source, np), self._capture_sample_rate)
                     message = "进程音频流已结束"
                 except Exception as exc:
                     message = str(exc)
@@ -417,100 +427,25 @@ class SttListener:
                 samples = samples.mean(axis=1)
             yield np.asarray(samples, dtype=np.float32)
 
-    def _consume_audio_blocks(self, blocks, np, sample_rate: int) -> None:
-        sample_rate = max(1, int(sample_rate))
-        pre_roll_samples = max(
-            1,
-            int(sample_rate * max(0, self.cfg.pre_roll_ms) / 1000),
-        )
-        silence_samples = max(
-            1,
-            int(sample_rate * max(0, self.cfg.silence_ms) / 1000),
-        )
-        min_speech_samples = max(
-            1,
-            int(sample_rate * max(0, self.cfg.min_speech_ms) / 1000),
-        )
-        max_samples = max(
-            1,
-            int(sample_rate * max(1, self.cfg.max_utterance_s)),
-        )
-        pre_roll: deque = deque()
-        pre_roll_count = 0
-        utterance: list = []
-        active = False
-        speech_samples = 0
-        silent_samples = 0
-        utterance_samples = 0
-
-        room = self._room
+    def _consume_audio_blocks(self, blocks, sample_rate: int) -> None:
+        stream = SpeechSegmenter(self.cfg, sample_rate, self._room, self._vad)
+        if self._vad is not None and sample_rate == 16000:
+            self._log("[stt] Silero VAD · 16 kHz")
+        else:
+            self._log(f"[stt] RMS VAD · {sample_rate} Hz · {self.cfg.vad_threshold:g}")
         for chunk in blocks:
             if self._stop.is_set():
                 return
-            if room != self._room:
-                room = self._room
-                pre_roll.clear()
-                utterance.clear()
-                active = False
-                pre_roll_count = speech_samples = silent_samples = utterance_samples = 0
-            mono = np.asarray(chunk, dtype=np.float32)
-            if not mono.size:
-                continue
-            if mono.ndim > 1:
-                mono = mono.mean(axis=1)
-            mono = mono - float(mono.mean())
-            rms = float(np.sqrt(np.mean(mono * mono)))
-            voiced = rms >= self.cfg.vad_threshold
-            chunk_samples = len(mono)
-            if voiced and speech_samples + chunk_samples >= min_speech_samples:
-                self._sound_quiet_until = time.monotonic() + silence_samples / sample_rate
-
-            if not active:
-                pre_roll.append(mono.copy())
-                pre_roll_count += chunk_samples
-                while pre_roll_count > pre_roll_samples and len(pre_roll) > 1:
-                    pre_roll_count -= len(pre_roll.popleft())
-                if voiced:
-                    active = True
-                    speech_samples = chunk_samples
-                    silent_samples = 0
-                    utterance = list(pre_roll)
-                    utterance_samples = pre_roll_count
-                    pre_roll.clear()
-                    pre_roll_count = 0
-                continue
-
-            utterance.append(mono.copy())
-            utterance_samples += chunk_samples
-            if voiced:
-                speech_samples += chunk_samples
-                silent_samples = 0
-            else:
-                silent_samples += chunk_samples
-
-            ended_in_silence = silent_samples >= silence_samples
-            too_long = utterance_samples >= max_samples
-            if not ended_in_silence and not too_long:
-                continue
-
-            if speech_samples >= min_speech_samples:
-                audio = np.concatenate(utterance)
-                if ended_in_silence:
-                    keep_silence = int(sample_rate * 0.15)
-                    trim = max(0, silent_samples - keep_silence)
-                    if trim and trim < len(audio):
-                        audio = audio[:-trim]
-                self._enqueue_segment((room, audio))
-            utterance.clear()
-            pre_roll.clear()
-            active = False
-            pre_roll_count = 0
-            speech_samples = 0
-            silent_samples = 0
-            utterance_samples = 0
-
-        if not self._stop.is_set() and speech_samples >= min_speech_samples and utterance:
-            self._enqueue_segment((room, np.concatenate(utterance)))
+            if stream.room != self._room:
+                stream = SpeechSegmenter(self.cfg, sample_rate, self._room, self._vad)
+            for segment in stream.feed(chunk, time.monotonic()):
+                self._enqueue_segment(segment)
+            if stream.room == self._room:
+                self._sound_quiet_until = stream.quiet_until
+        if not self._stop.is_set() and stream.room == self._room:
+            segment = stream.finish(time.monotonic())
+            if segment is not None:
+                self._enqueue_segment(segment)
 
     def _close_segment_queue(self) -> None:
         self._enqueue_segment(None)
@@ -523,8 +458,8 @@ class SttListener:
             except queue.Full:
                 continue
 
-    def _audio_at_16k(self, np, audio):
-        sample_rate = max(8000, int(self._capture_sample_rate))
+    @staticmethod
+    def _audio_at_16k(np, audio, sample_rate: int):
         if sample_rate != 16000:
             divisor = gcd(sample_rate, 16000)
             try:

@@ -47,10 +47,10 @@ class SenseVoiceTests(unittest.TestCase):
             yield from [old] * 10
             listener.reset_room()
             yield from [old * 2] * 7
-        listener._consume_audio_blocks(stream(), np, 16000)
-        room, audio = listener._segments.get_nowait()
-        self.assertEqual(room, 1)
-        self.assertEqual(len(audio), 7 * len(old))
+        listener._consume_audio_blocks(stream(), 16000)
+        segment = listener._segments.get_nowait()
+        self.assertEqual(segment.room, 1)
+        self.assertEqual(len(segment.audio), 7 * len(old))
         self.assertTrue(listener._segments.empty())
 
     def test_temporary_speaker_failure_only_affects_one_utterance(self):
@@ -68,7 +68,7 @@ class SenseVoiceTests(unittest.TestCase):
             kept = []
             for ms in (40, 160, 290, 300, 480, 500, 640):
                 listener = SttListener(Stt(min_speech_ms=minimum), output_dir=Path("."))
-                listener._consume_audio_blocks([block] * (ms // 10) + [block * 0] * 160, np, 16000)
+                listener._consume_audio_blocks([block] * (ms // 10) + [block * 0] * 160, 16000)
                 if not listener._segments.empty():
                     kept.append(ms)
             self.assertEqual(kept, expected)
@@ -108,7 +108,7 @@ class SenseVoiceTests(unittest.TestCase):
         reopen.assert_called_once()
         first.close.assert_called_once()
         second.close.assert_called_once()
-        self.assertEqual(len(listener._segments.get_nowait()[1]), 6400)
+        self.assertEqual(len(listener._segments.get_nowait().audio), 6400)
 
     def test_default_capture_does_not_open_speakers_when_no_game_matches(self) -> None:
         listener = SttListener(Stt(), output_dir=Path("."), logger=lambda _: None)
@@ -183,7 +183,7 @@ class SenseVoiceTests(unittest.TestCase):
         )
         listener._stop = threading.Event()
         segments: list[np.ndarray] = []
-        listener._enqueue_segment = lambda segment: segments.append(segment[1])
+        listener._enqueue_segment = lambda segment: segments.append(segment.audio)
 
         rate = 16000
         t = np.arange(160, dtype=np.float32) / rate
@@ -196,7 +196,7 @@ class SenseVoiceTests(unittest.TestCase):
             + [silence] * 100
         )
 
-        listener._consume_audio_blocks(iter(packets), np, rate)
+        listener._consume_audio_blocks(iter(packets), rate)
 
         self.assertEqual(len(segments), 1)
         self.assertGreater(len(segments[0]) / rate, 1.0)
@@ -209,14 +209,14 @@ class SenseVoiceTests(unittest.TestCase):
         )
         listener._stop = threading.Event()
         segments: list[np.ndarray] = []
-        listener._enqueue_segment = lambda segment: segments.append(segment[1])
+        listener._enqueue_segment = lambda segment: segments.append(segment.audio)
         rate = 16000
         t = np.arange(640, dtype=np.float32) / rate
         sound = 0.08 * np.sin(2 * np.pi * 220 * t)
         silence = np.zeros_like(sound)
         packets = [sound] * 7 + [silence] * 750
         packets += [sound] * 15 + [silence] * 40
-        listener._consume_audio_blocks(iter(packets), np, rate)
+        listener._consume_audio_blocks(iter(packets), rate)
         self.assertEqual(len(segments), 1)
         self.assertLess(len(segments[0]) / rate, 2.0)
 

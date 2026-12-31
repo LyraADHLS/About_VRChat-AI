@@ -11,22 +11,20 @@ import tempfile
 import textwrap
 import time
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 from aiplayer.action import parse_control_line
 from aiplayer.brain.llm import ToolCall, ToolCallRequest
-from aiplayer.brain.prompt import (
-    Memory,
-    build_messages,
-    build_system,
-    load_settings,
-    search_settings,
-)
+from aiplayer.brain.memory import Memory
+from aiplayer.brain.memory_edit import MemoryEditor
+from aiplayer.brain.prompt import build_messages, build_system, load_settings, search_settings
+from aiplayer.brain.reflection import parse_summary_payload, summarize_batch
 from aiplayer.config import Avatar, Identity, Language, MemoryConfig, load_config
-from aiplayer.latency import LatencyLog
-from aiplayer.memory_store import MemoryStore
+from aiplayer.latency import LatencyLog, TurnTrace
+from aiplayer.memory_store import MemoryStore, MemoryTurn
 from aiplayer.osc import VRChatOSC
 from aiplayer.runtime import Input, Player
 from aiplayer.speakers import SpeakerLabel
@@ -47,6 +45,59 @@ class _FakeRuntimeLlm:
 
 
 class MemoryTests(unittest.TestCase):
+    def test_edit_requires_a_unique_target_matching_the_request(self):
+        store = MemoryStore(Path(":memory:"))
+        memory = Memory(store=store)
+        self.addCleanup(memory.close)
+        editor = MemoryEditor(memory, True, lambda _: None)
+        store.remember("用户称呼", "Kai", confidence=0.7)
+        store.remember("朋友MIKA", "MIKA 是 Kai 的朋友，显示名为 Mika_Old。")
+        wrong = parse_control_line("<<memory=correct memory_id=1 memory_confidence=0.2>>")
+
+        def rejected(text, plan, query=""):
+            request = editor.begin([Input(text, "Kai")])
+            request.query = query
+            trace = TurnTrace(1, text)
+            self.assertTrue(editor.try_write(request, plan, trace))
+            self.assertIn("memory_write_rejected", trace.marks)
+            self.assertFalse(request.receipt)
+
+        for text in ("第一条 fact 的置信度改为 1", "那条改成 0.8", "把编号 2 调到 0.8"):
+            rejected(text, wrong)
+        rejected("把关于 MIKA 的那条记忆改一下，显示名现在叫 Mika_New。", wrong, "MIKA")
+        rejected("把别人的名字改成 Kai。", wrong, "Kai")
+        store.remember("另一位MIKA", "同名的另一位玩家")
+        rejected("忘掉 MIKA 那条", parse_control_line("<<memory=forget memory_id=2>>"), "MIKA")
+        self.assertAlmostEqual(store.get_fact_by_id(1)["confidence"], 0.7)
+        self.assertTrue(store.get_fact_by_id(2)["active"])
+
+    def test_only_local_text_can_authorize_an_edit_and_joining_a_room_revokes_it(self):
+        store = MemoryStore(Path(":memory:"))
+        memory = Memory(store=store)
+        self.addCleanup(memory.close)
+        editor = MemoryEditor(memory, True, lambda _: None)
+        store.remember("用户称呼", "Kai")
+        text = "忘掉 #1"
+        local = Input(text, "Kai")
+        remote = Input(text, "Kai", source="chat")
+
+        def blocked(request):
+            trace = TurnTrace(1, text)
+            plan = parse_control_line("<<memory=forget memory_id=1>>")
+            editor.try_write(request, plan, trace)
+            self.assertIn("private_memory_blocked", trace.marks)
+            self.assertNotIn("memory_write_confirmed", trace.marks)
+            self.assertFalse(plan.memory or request.receipt)
+            self.assertTrue(store.get_fact_by_id(1)["active"])
+
+        for inputs in ([], [remote], [local, remote], [replace(local, source="stt")], [replace(local, photo_id=1)]):
+            blocked(editor.begin(inputs))
+        queued = editor.begin([local])
+        self.assertTrue(queued.editable)
+        memory.enter_room()
+        blocked(queued)
+        blocked(editor.begin([local]))
+
     def test_runtime_archive_distinguishes_shutdown_from_last_seen(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "archive.sqlite3"
@@ -696,13 +747,6 @@ class MemoryTests(unittest.TestCase):
                 source="turns:1-1",
                 confidence=0.7,
             )
-            wrong_target = parse_control_line(
-                "<<memory=correct memory_id=1 memory_confidence=0.2>>"
-            )
-            assert wrong_target is not None
-            for request in ("第一条 fact 的置信度改为 1", "那条改成 0.8", "把编号 2 调到 0.8"):
-                self.assertFalse(player._apply_memory_plan(wrong_target, request)[0])
-
             asyncio.run(
                 player._run_turn([Input("把 #1 的置信度调到 0.8。", "Kai")])
             )
@@ -723,7 +767,6 @@ class MemoryTests(unittest.TestCase):
             self.assertIn("memory_value=", prompts[0][0]["content"])
             store.remember("朋友MIKA", "MIKA 是 Kai 的朋友，显示名为 Mika_Old。")
             request = "把关于 MIKA 的那条记忆改一下，显示名现在叫 Mika_New。"
-            self.assertFalse(player._apply_memory_plan(wrong_target, request, memory_query="MIKA")[0])
             asyncio.run(player._run_turn([Input(request, "Kai")]))
             self.assertIn("Mika_New", store.get_fact_by_id(2)["value"])
             self.assertIn("MIKA 是 Kai 的朋友", store.get_fact_by_id(2)["value"])
@@ -733,13 +776,6 @@ class MemoryTests(unittest.TestCase):
             asyncio.run(player._run_turn([Input("取消 #2 的常驻。", "Kai")]))
             self.assertIn("用户常驻", prompts[5][0]["content"])
             self.assertFalse(store.get_fact_by_id(2)["pinned"])
-            self.assertFalse(player._apply_memory_plan(
-                wrong_target, "把别人的名字改成 Kai。", memory_query="Kai",
-            )[0])
-            store.remember("另一位MIKA", "同名的另一位玩家")
-            ambiguous = parse_control_line("<<memory=forget memory_id=2>>")
-            assert ambiguous is not None
-            self.assertFalse(player._apply_memory_plan(ambiguous, "忘掉 MIKA 那条", memory_query="MIKA")[0])
             self.assertTrue(store.get_fact_by_id(2)["active"])
             player.memory.close()
         finally:
@@ -1233,10 +1269,19 @@ class MemoryTests(unittest.TestCase):
             shutil.rmtree(work, ignore_errors=True)
 
     def test_summary_payload_parser_accepts_fenced_json(self) -> None:
-        payload = Player._parse_summary_payload(
+        payload = parse_summary_payload(
             '```json\n{"summary":"摘要","facts":[]}\n```'
         )
         self.assertEqual(payload["summary"], "摘要")
+
+    def test_mixed_summary_is_rejected_before_model_access(self) -> None:
+        client = Mock()
+        local = MemoryTurn(1, "local", "只在本机聊的事", "", 1., source="console")
+        room = MemoryTurn(2, "room", "一起去看海吧", "", 2., source="chat")
+        for batch in ([local, room], [room, local]):
+            with self.assertRaisesRegex(ValueError, "separate"):
+                asyncio.run(summarize_batch(client, load_config(), Memory(), batch, Mock()))
+        client.stream.assert_not_called()
 
     def test_summary_batch_persists_summary_and_facts(self) -> None:
         work = ROOT / f".summary-test-{os.getpid()}"
@@ -1288,19 +1333,10 @@ class MemoryTests(unittest.TestCase):
                 reflection_soft_turns=4,
             )
             batch = memory.summary_batch()
-            player = object.__new__(Player)
-            player._ui = Language().ui
-            player.cfg = SimpleNamespace(
-                identity=Identity(name="Rin"),
-                llm=load_config().llm,
-                memory=MemoryConfig(),
-            )
-            player._log = lambda _message: None
-            player.memory = memory
-            player.settings_path = work / "settings"
-            player._summary_retry_after = 0
-            with patch("aiplayer.runtime.ChatClient", FakeSummaryClient):
-                asyncio.run(player._summarize_memory_batch(batch))
+            cfg = replace(load_config(), identity=Identity(name="Rin"), language=Language(),
+                          memory=MemoryConfig(settings_dir=str(work / "settings")))
+            client = FakeSummaryClient(cfg.llm)
+            asyncio.run(summarize_batch(client, cfg, memory, batch, Mock()))
 
             stats = store.stats()
             self.assertEqual(stats["summaries"], 1)
@@ -1313,8 +1349,7 @@ class MemoryTests(unittest.TestCase):
             for _ in range(4):
                 store.add_turn("刚才改了吗？", "我以为改成功了")
             FakeSummaryClient.use_unproven_quote = True
-            with patch("aiplayer.runtime.ChatClient", FakeSummaryClient):
-                asyncio.run(player._summarize_memory_batch(memory.summary_batch()))
+            asyncio.run(summarize_batch(client, cfg, memory, memory.summary_batch(), Mock()))
             self.assertIsNone(store.get_fact("trust_level"))
             self.assertEqual(store.stats()["summaries"], 2)
             for source, key, utterance in (
@@ -1327,8 +1362,7 @@ class MemoryTests(unittest.TestCase):
                     "key": key, "value": "海蓝码头", "turn_id": turn_id,
                     "quote": utterance, "room_note": "在海蓝码头认识了 Miro。",
                 }]
-                with patch("aiplayer.runtime.ChatClient", FakeSummaryClient):
-                    asyncio.run(player._summarize_memory_batch(memory.pending_turns(limit=4)))
+                asyncio.run(summarize_batch(client, cfg, memory, memory.pending_turns(limit=4), Mock()))
                 self.assertEqual(bool(store.get_fact(key)["room_note"]), key == "朋友")
             self.assertEqual(store.stats()["summaries"], 5)
             memory.enter_room()

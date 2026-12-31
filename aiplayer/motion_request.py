@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
-from .action import ActionPlan, SUPPORT_CHANNELS
+from .action_plan import ActionPlan, SUPPORT_CHANNELS
 from .config import BODY_PATH_AXES, FINGER_CHANNELS, LEG_CHANNELS, Avatar
 
 WAVE_VERB = r"(?:挥(?:一?挥)?|招(?:一?招)?|摆(?:一?摆)?)"
@@ -62,6 +62,29 @@ MOTION_CHANNELS = {
 _SIDE = re.compile(r"(两只|两|双|左|右)(?=手|脚|腿|拇指|食指|中指|无名指|小指)")
 _NEXT = re.compile(r"之后再?|然后再?|接着|(?<=[下腰手脚腿头身])后再?|再")
 
+
+def preserve_turn_units(plan: ActionPlan, request: str, avatar: Avatar) -> ActionPlan:
+    """A single agreed yaw may arrive as a stick pulse. Keep the requested units."""
+    if (not avatar.angular_y_scale or avatar.head_horizontal_param or plan.head_degrees
+            or plan.move != "none" or plan.blocked or plan.action_none):
+        return plan
+    path = plan.motion_path or plan.view_path
+    direction = plan.head
+    if path:
+        if (len(path) != 1 or path[0].channel != "head" or direction != "none"
+                or (plan.motion_path and plan.view_path)):
+            return plan
+        direction = path[0].direction
+    if direction not in {"left", "right"}:
+        return plan
+    match = SINGLE_YAW_REQUEST.fullmatch(request)
+    if not match:
+        return plan
+    before, after, angle = match.groups()
+    if before + after not in ("", "左" if direction == "left" else "右") or not 1 <= int(angle) <= 360:
+        return plan
+    return replace(plan, head=direction, head_degrees=int(angle), head_power=0., head_ms=0,
+                               view_path=(), motion_path=())
 
 def _parts(kind: str, text: str) -> list[set[str]]:
     if kind == "frame":

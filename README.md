@@ -136,7 +136,7 @@ Windows 会记住 VRChat 的输出选择。双开结束后再从 Steam 单开，
 
 ### 游戏音频输入
 
-语音识别使用本地 SenseVoice。`VRChat.bat --setup` 已包含安装步骤。仅需单独安装或修复语音识别时，才运行下面的脚本。
+语音识别使用本地 SenseVoice。默认的 16 kHz 进程采集先用 [Silero VAD](https://github.com/snakers4/silero-vad/releases/tag/v6.3) 判断人声。`VRChat.bat --setup` 会安装这两个模型。旧版升级或单独修复语音识别时，运行一次下面的脚本，已安装的 SenseVoice 会直接复用。
 
 ```powershell
 .\Setup_STT.bat
@@ -144,7 +144,7 @@ Windows 会记住 VRChat 的输出选择。双开结束后再从 Steam 单开，
 
 `[stt].capture_mode = "process"` 用进程捕获工具监听选中的 VRChat 客户端。只有一个符合条件的无 profile 客户端时可以自动选择它。运行多个客户端时，将 `[stt].process_profile` 设为 AI 客户端的启动编号。需要监听整个 Windows 播放设备时，使用 `speaker`，并用 `[stt].device` 选择设备。进程工具的构建和探针见[进程音频说明](docs/process-audio.md)。
 
-转写会作为环境音频交给模型，音频可能来自玩家、世界视频或其他游戏内声源。人名需要结合额外线索确认。
+启动日志出现 `Silero VAD · 16 kHz` 表示已启用。模型缺失、校验失败、使用其他采样率，或手动将 `[stt].vad_model` 设为 `""` 时，程序使用原来的音量检测。检测到人声后仍需单独匹配声纹。世界里的视频也可能被转写。
 
 ### 语音合成与输出
 

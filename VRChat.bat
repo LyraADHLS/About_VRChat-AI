@@ -34,8 +34,8 @@ if errorlevel 1 (
   "%PY%" -m pip install -r requirements-stt.txt
   if errorlevel 1 goto stt_setup_failed
 )
-if exist "%STT_MODEL%" if exist "%STT_TOKENS%" goto stt_ready
-echo Downloading SenseVoice STT model...
+if /i not "%~1"=="--setup" if exist "%STT_MODEL%" if exist "%STT_TOKENS%" goto stt_ready
+echo Checking speech models...
 "%PY%" tools\setup_sensevoice.py
 if errorlevel 1 goto stt_setup_failed
 goto stt_ready

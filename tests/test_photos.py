@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from PIL import Image, ImageDraw
 
+from aiplayer.brain.dialogue import parse_tool_request
 from aiplayer.brain.llm import ToolCall, ToolCallRequest
 from aiplayer.config import Vision as VisionConfig, load_config
 from aiplayer.latency import LatencyLog
@@ -574,7 +575,7 @@ class PhotoTests(unittest.IsolatedAsyncioTestCase):
         await p.photos.finish_captions()
         for args in ('{"query":', '[]', '{"query":1}', '{"path":"1"}'):
             tool = ToolCallRequest((ToolCall("id", "recall_photo", args),))
-            self.assertIsNone(p._native_tool_request(tool))
+            self.assertIsNone(parse_tool_request(tool))
         owner = SpeakerLabel("小雨", registered=True)
         await p._run_turn([Input("看看晚霞", "小雨", source="stt", voice_label=owner, addressed=True),
                            Input("请回看刚才的照片", "客人", source="chat")])

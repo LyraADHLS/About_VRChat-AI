@@ -17,6 +17,7 @@ from aiplayer.memory_store import MemoryStore
 from aiplayer.osc import VRChatOSC
 from aiplayer.runtime import Input, Player
 from aiplayer.speakers import Speakers
+from aiplayer.voice_activity import SpeechTiming
 
 
 class _Extractor:
@@ -745,7 +746,7 @@ def test_voice_consent_uses_normal_dialogue_and_survives_restart(player, tracker
 
 
 @pytest.mark.parametrize("case", [
-    "other", "mixed", "unknown", "forged", "queued", "late", "denied", "disabled", "world", "dry_run",
+    "other", "mixed", "unknown", "forged", "queued", "stt_delayed", "late", "denied", "disabled", "world", "dry_run",
 ])
 def test_voice_question_only_accepts_the_next_matching_live_reply(player, tracker, tmp_path, case):
     first = _audio((1, 0, 0))
@@ -759,11 +760,14 @@ def test_voice_question_only_accepts_the_next_matching_live_reply(player, tracke
     if case == "world":
         player._handle_event(LogEvent("world", "Joining", data={"world": "other"}))
     answer = _hear(player, tracker.identify(first), "好的。")
+    # Captured before the question, but delivered after VAD and recognition.
+    before = SpeechTiming(queued.ts - 1, queued.ts, answer.ts, answer.ts, answer.ts, answer.ts)
     other_audio = _audio((0, 1, 0))
     other = _hear(player, tracker.identify(other_audio), "好的。")
     inputs = {
         "other": [other], "mixed": [answer, other], "unknown": [_hear(player, None, "好的。")],
         "forged": [Input("好的。", label.context_name)], "queued": [queued],
+        "stt_delayed": [replace(answer, speech_timing=before)],
         "late": [replace(answer, ts=answer.ts + 120)],
         "denied": [replace(answer, text="不，别记住我。")],
     }

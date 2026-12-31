@@ -1,6 +1,6 @@
 # Memory Architecture
 
-Updated 2026-12-29
+Updated 2026-12-31
 
 ## Goal
 
@@ -10,6 +10,13 @@ remembering an established fact.
 
 The model is stateless. The runtime therefore assembles a bounded memory
 context for every request.
+
+## Where to make a change
+
+- [Conversation memory](../aiplayer/brain/memory.py) selects recent exchanges, facts and summaries for the current context. Existing imports of `Memory` from `aiplayer.brain` or `aiplayer.brain.prompt` still work.
+- [Memory edits](../aiplayer/brain/memory_edit.py) checks the source, resolves the target and reports the result of a local edit. Only local console text outside a room can authorize these changes. Joining a room while the model is responding also blocks the write.
+- [Reflection](../aiplayer/brain/reflection.py) checks proposed facts against the original words, updates open threads and saves a summary. [The runtime](../aiplayer/runtime.py) schedules this work during quiet periods.
+- [The memory store](../aiplayer/memory_store.py) handles database records. To check recall or summary behavior without starting VRChat, run `python -m pytest -q tests/test_memory.py`.
 
 ## Stored records
 
@@ -117,7 +124,8 @@ interval and yields to conversation. Set `reflection_soft_turns` to `0` to keep
 archiving without automatic reflection. Demo runs skip the long-term store.
 
 The configured model service receives local and room batches in separate
-summary requests. It may propose a short `room_note` for an evidenced game fact.
+summary requests. Reflection rejects a mixed batch before sending any text.
+The model may propose a short `room_note` for an evidenced game fact.
 The runtime stores the summary last because its end ID marks progress. An
 interrupted write leaves the batch eligible for retry. The general format is
 

@@ -8,12 +8,38 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
-from aiplayer.action import ActionPlan, Dispatcher, Guard, _sample_pose_frame, parse_control_line
+from aiplayer.action import Dispatcher
+from aiplayer.action_plan import ActionPlan, Guard, PoseKeyframe, PoseStage, ViewSegment, parse_control_line
 from aiplayer.brain.prompt import build_system, motion_control_instructions
 from aiplayer.config import Avatar, Chatbox, Osc, Safety
 from aiplayer.contact import ContactAction, ContactControl, ContactTarget
 from aiplayer.osc import VRChatOSC
 from aiplayer.posture import foot_placement_steps
+from aiplayer.trajectory import sample_pose_frame
+
+
+class ContinuationTests(unittest.TestCase):
+    def test_arm_continuation_does_not_steal_the_other_hand_or_split_a_pose(self):
+        arm = (PoseKeyframe(600, (.2, .3, .1)),)
+        waist = (PoseKeyframe(400, (.1,)),)
+        combined = (PoseStage(700, {"left_arm": (.1,), "right_arm": (.1,)}),)
+        plan = ActionPlan(arm_paths={"left": arm, "right": arm}, body_paths={"waist": waist, "pelvis": arm},
+                          pose_path=combined, move="forward", idle="active", blocked={"neck": "missing_axes"})
+        continuation = plan.for_arm_continuation("left")
+        self.assertEqual(continuation.arm_paths, {"left": arm})
+        self.assertEqual(continuation.body_paths, {"waist": waist})
+        self.assertEqual(continuation.pose_path, ())
+        self.assertEqual(continuation.move, "none")
+        self.assertEqual(continuation.idle, "")
+        self.assertEqual(continuation.blocked, {"neck": "missing_axes", "pelvis": "outside_arm_continuation",
+                                                "pose_path": "outside_arm_continuation"})
+        self.assertEqual(plan.blocked, {"neck": "missing_axes"})
+        self.assertEqual(plan.pose_path, combined)
+
+    def test_view_continuation_can_stop_but_cannot_start_another_action(self):
+        path = (ViewSegment("left", .3, 600),)
+        plan = ActionPlan(view_path=path, move="forward", head="right", idle="still", activity="turn")
+        self.assertEqual(plan.for_view_continuation(), ActionPlan(view_path=path, idle="still"))
 
 
 class ActionControlTests(unittest.TestCase):
@@ -23,7 +49,7 @@ class ActionControlTests(unittest.TestCase):
             avatar = Avatar(neck_horizontal_param="Yaw", neck_vertical_param="Pitch", neck_rest_pitch=.006)
             dispatcher = Dispatcher(osc, avatar, Safety())
             for pitch in (0.0, -.5, -1.0, 1.0, 0.0):
-                dispatcher._publish_pose("neck", (0.0, pitch))
+                dispatcher._pose_values["neck"] = (0.0, pitch)
                 dispatcher._publish_motion()
                 self.assertEqual(dispatcher._pose_start("neck")[1], pitch)
             await dispatcher.aclose()
@@ -62,7 +88,8 @@ class ActionControlTests(unittest.TestCase):
         d = Dispatcher(osc, Avatar(body_axes={"pelvis": ("Side", "Forward", "Drop")}), Safety())
         try:
             for pose in [(0., 0., .1), (0., 0., .1), (0., 0., .3), (.15, 0., 0.)]:
-                d._publish_pose("pelvis", pose)
+                d._pose_values["pelvis"] = pose
+                d._publish_motion()
             self.assertEqual([(path.rsplit("/", 1)[1], args[0]) for _, path, args in osc.sent], [
                 ("Side", 0.), ("Forward", 0.), ("Drop", .1), ("Drop", .3), ("Side", .15), ("Drop", 0.),
             ])
@@ -85,7 +112,7 @@ class ActionControlTests(unittest.TestCase):
                 now += delay + (.002, .002, .15, .0)[len(waits) - 1]
 
             try:
-                with patch("aiplayer.action.time") as clock, patch("aiplayer.action.asyncio.sleep", wait):
+                with patch("aiplayer.action.time") as clock, patch.object(d, "_wait_motion_tick", wait):
                     clock.monotonic.side_effect = lambda: now
                     await d.apply(parse_control_line("<<pose_path=700:waist:0.4/hold>>"))
                     with self.assertRaises(asyncio.CancelledError):
@@ -148,7 +175,7 @@ class ActionControlTests(unittest.TestCase):
 
             try:
                 with patch("aiplayer.action.time.monotonic", side_effect=lambda: now), \
-                     patch("aiplayer.action.asyncio.sleep", tick):
+                     patch.object(dispatcher, "_wait_motion_tick", tick):
                     await dispatcher.apply(parse_control_line("<<balance=0:0 pose_path=400:waist:0.3/hold:200>>"))
                     with self.assertRaises(asyncio.CancelledError):
                         await dispatcher._motion_task
@@ -176,9 +203,7 @@ class ActionControlTests(unittest.TestCase):
                 nonlocal now
                 for _ in range(60):
                     now += .04
-                    pose_now = dispatcher._sample_pose_time(now)
-                    dispatcher._advance_pose_paths(pose_now)
-                    dispatcher._advance_balance(now, .04, pose_now=pose_now)
+                    dispatcher._motion_tick(now, now - .04)
 
             try:
                 with patch("aiplayer.action.time.monotonic", side_effect=lambda: now):
@@ -247,13 +272,13 @@ class ActionControlTests(unittest.TestCase):
                 turns = []
                 for i in range(1, 3):
                     dispatcher._advance_motion(start + i * .038, elapsed=.038)
-                    turns.append(dispatcher._head_horizontal.current)
+                    turns.append(dispatcher._look.horizontal)
                     if i == 1:
-                        self.assertAlmostEqual(dispatcher._move_horizontal.current, .033 / .260)
+                        self.assertAlmostEqual(dispatcher._walk.horizontal, .033 / .260)
                 self.assertEqual(turns[-1], .6)
                 self.assertLess(turns[0], turns[-1])
                 dispatcher._advance_motion(start + .114, elapsed=.038)
-                self.assertTrue(0 < dispatcher._head_horizontal.current < .6)
+                self.assertTrue(0 < dispatcher._look.horizontal < .6)
             finally:
                 await dispatcher.aclose()
                 osc.close()
@@ -358,7 +383,7 @@ class ActionControlTests(unittest.TestCase):
 
         async def scenario():
             try:
-                dispatcher._publish_pose("left", (.2, .6, 0.0, .3))
+                dispatcher._pose_values["left"] = (.2, .6, 0.0, .3)
                 plan = parse_control_line("<<silence pose_path=500:left_arm:0.55/hold>>")
                 receipt = await dispatcher.apply(plan)
                 self.assertEqual(receipt.dispatched, ("pose_path",))
@@ -417,23 +442,22 @@ class ActionControlTests(unittest.TestCase):
                 def tick(now, *, grounded=True):
                     with patch("aiplayer.action.time.monotonic", return_value=now):
                         dispatcher.note_avatar_parameter("Grounded", grounded)
-                        power = dispatcher._move_horizontal.current
+                        power = dispatcher._walk.horizontal
                         velocity = math.copysign(max(0.0, abs(power) - .1) * 3.33, power)
                         dispatcher.note_avatar_parameter("VelocityX", velocity)
                         dispatcher.note_avatar_parameter("VelocityZ", 0.0)
                         dispatcher._advance_motion(now)
-                        dispatcher._advance_travel(now)
 
                 tick(start)
                 with patch("aiplayer.action.time.monotonic", return_value=start):
                     receipt = await dispatcher.apply(plan)
                 self.assertEqual(receipt.dispatched, ("move",))
-                move = dispatcher._travel
+                move = dispatcher._walk.goal
                 for i in range(1, 70):
                     tick(start + i / 30)
-                    if dispatcher._travel is None:
+                    if dispatcher._walk.goal is None:
                         break
-                self.assertIsNone(dispatcher._travel)
+                self.assertIsNone(dispatcher._walk.goal)
                 self.assertIn("开始收步", dispatcher.body_state_text())
                 self.assertAlmostEqual(move.distance, .2, delta=.025)
 
@@ -441,11 +465,11 @@ class ActionControlTests(unittest.TestCase):
                 tick(now)
                 with patch("aiplayer.action.time.monotonic", return_value=now):
                     await dispatcher.apply(plan)
-                move = dispatcher._travel
+                move = dispatcher._walk.goal
                 tick(now + .04)
                 tick(now + .08, grounded=False)
                 self.assertIn("离地", move.result)
-                self.assertEqual(dispatcher._move_horizontal.target, 0)
+                self.assertEqual(dispatcher._walk.horizontal, 0)
             finally:
                 await dispatcher.aclose()
                 osc.close()
@@ -780,6 +804,7 @@ class ActionControlTests(unittest.TestCase):
                 self.assertFalse(any(addr.endswith("/LeftLift") for _, addr, _ in osc.sent))
                 self.assertEqual(dispatcher._pose_paths["right"][1], (0.45, 0.25, 0.0))
                 dispatcher._advance_pose_paths(handoff.end + .06)
+                dispatcher._publish_motion()
                 self.assertTrue(any(addr.endswith("/LeftLift") for _, addr, _ in osc.sent))
             finally:
                 await dispatcher.aclose()
@@ -1496,7 +1521,7 @@ class ActionControlTests(unittest.TestCase):
                 for elapsed in (36, 150, 516):
                     with self.subTest(sign=sign, exit_speed=exit_speed, elapsed=elapsed):
                         values = [
-                            _sample_pose_frame(
+                            sample_pose_frame(
                                 (.2,), (.2 + dy / 10000,), (sign * .0001,), (exit_speed,), elapsed, 1500,
                             )[0][0]
                             for dy in range(-200, 201)
@@ -1619,16 +1644,16 @@ class ActionControlTests(unittest.TestCase):
                         tick(.033)
                     tick(.4)
                     self.assertGreater(dispatcher._pose_start("pelvis")[2], 0)
-                    self.assertEqual(dispatcher._move_vertical.current, 0)
+                    self.assertEqual(dispatcher._walk.vertical, 0)
 
                     for _ in range(8):
                         tick(.033)
-                        if dispatcher._move_vertical.current > 0:
+                        if dispatcher._walk.vertical > 0:
                             break
                     self.assertEqual(dispatcher._pose_start("pelvis")[2], 0)
-                    self.assertGreater(dispatcher._move_vertical.current, 0)
+                    self.assertGreater(dispatcher._walk.vertical, 0)
                     tick(.5)
-                    self.assertAlmostEqual(dispatcher._move_vertical.current, 0)
+                    self.assertAlmostEqual(dispatcher._walk.vertical, 0)
             finally:
                 await dispatcher.aclose()
                 osc.close()
@@ -1791,6 +1816,8 @@ class ActionControlTests(unittest.TestCase):
                 self.assertLess(dispatcher._pose_values["right"][3], 0)
                 dispatcher._advance_pose_paths(started + 1.15)
                 self.assertEqual(dispatcher._pose_values["right"], (0.4, 0.5, 0.2, 0.5))
+                self.assertNotIn("上臂前后 0.50", dispatcher.body_state_text())
+                dispatcher._publish_motion()
                 self.assertIn("上臂前后 0.50", dispatcher.body_state_text())
 
                 await dispatcher.apply(parse_control_line("<<right_arm=600:0.4:0.5:0.2>>"))
@@ -1840,10 +1867,11 @@ class ActionControlTests(unittest.TestCase):
 
         dispatcher.note_avatar_parameter("Lift", 0.8)
         self.assertIn("「右手靠近右胯」尚无游戏回读", dispatcher.body_state_text())
-        dispatcher.note_avatar_parameter("HandNearHip", True)
+        observed = time.monotonic()
+        dispatcher.note_avatar_parameter("HandNearHip", True, observed_at=observed)
         self.assertIn("「右手靠近右胯」最近回读有命中", dispatcher.body_state_text())
 
-        with patch("aiplayer.action.time.monotonic", return_value=dispatcher._avatar_readback["HandNearHip"][1] + 5):
+        with patch("aiplayer.action.time.monotonic", return_value=observed + 5):
             self.assertIn("当前接触未知", dispatcher.body_state_text())
         dispatcher.note_avatar_parameter("HandNearHip", 0.0)
         self.assertIn("「右手靠近右胯」最近回读无命中", dispatcher.body_state_text())
@@ -2093,10 +2121,10 @@ class ActionControlTests(unittest.TestCase):
                 self.assertEqual(dispatcher._pose_values["right"], (0.6, 0.4, -0.3, 0.2))
                 self.assertFalse(dispatcher._motion_active())
 
-                neck = dispatcher._neck_axes[0].current
+                neck = dispatcher._pose_start("neck")[0]
                 receipt = await dispatcher.apply(Guard(Safety()).clamp(parse_control_line("<<neck=left:soft:500>>")))
                 self.assertEqual(receipt.dispatched, ("neck",))
-                self.assertEqual(dispatcher._neck_axes[0].current, neck)
+                self.assertEqual(dispatcher._pose_start("neck")[0], neck)
                 self.assertNotIn("neck", dispatcher._held_poses)
                 self.assertIn("right", dispatcher._held_poses)
                 self.assertFalse(any(address.startswith("/input/") for _, address, _ in osc.sent))
@@ -2368,9 +2396,9 @@ class ActionControlTests(unittest.TestCase):
                 lift_targets = [frame.pose[0] for frame in frames]
                 self.assertLess(min(lift_targets), -.4)
                 self.assertGreater(max(lift_targets), .4)
-                ready = dispatcher._move_vertical.starts_at
+                ready = dispatcher._walk.starts_at
                 dispatcher._advance_motion(ready - .001)
-                self.assertEqual(dispatcher._move_vertical.current, 0)
+                self.assertEqual(dispatcher._walk.vertical, 0)
                 dispatcher._advance_pose_paths(ready + .001)
                 self.assertEqual(dispatcher._pose_start("left_leg")[3], 0)
                 self.assertEqual(dispatcher._pose_start("right_leg")[3], 0)
@@ -2907,11 +2935,7 @@ class ActionControlTests(unittest.TestCase):
                 if change == "avatar":
                     dispatcher.note_avatar_change()
                 else:
-                    dispatcher.clear_avatar_readback()
-                    dispatcher.cancel_view_path()
-                    dispatcher.release_gaze()
-                    dispatcher.release_local_poses()
-                    dispatcher.clear_motion_activity()
+                    dispatcher.note_world_change()
 
                 self.assertFalse(dispatcher.finite_motion_active)
                 self.assertIn("临时动作：无", dispatcher.body_state_text())

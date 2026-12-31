@@ -18,6 +18,7 @@ from aiplayer.config import Avatar, load_config
 from aiplayer.latency import LatencyLog, TurnTrace
 from aiplayer.logtail import LogEvent
 from aiplayer.osc import VRChatOSC
+from aiplayer.reply import split_reply
 from aiplayer.runtime import (
     Input,
     Player,
@@ -1203,7 +1204,7 @@ class RuntimeTtsTests(unittest.TestCase):
                 displayed = [args[0] for _, address, args in osc.sent if address == "/chatbox/input"]
                 self.assertEqual(displayed, ["我在听。"])
                 self.assertEqual(player.memory.render()[-1]["content"], "我在听。")
-                parts = player._split_reply("<<speech=ja>>聞いてるよ。\n<<display=zh>>我在听。")
+                parts = split_reply("<<speech=ja>>聞いてるよ。\n<<display=zh>>我在听。")
                 self.assertEqual((parts.display, parts.speech, parts.speech_language), ("我在听。", "聞いてるよ。", "ja"))
             finally:
                 await player.dispatcher.aclose()
@@ -1637,7 +1638,7 @@ class RuntimeTtsTests(unittest.TestCase):
             )
             self.assertEqual(tts.items, ["Hello, I can see you."])
             self.assertEqual(tts.languages, ["en"])
-            parts = Player._split_reply(
+            parts = split_reply(
                 "<<speech=en>>\nHello.\n<<display=zh>>\n你好。"
             )
             self.assertIsNotNone(parts)
@@ -2467,7 +2468,7 @@ class RuntimeTtsTests(unittest.TestCase):
             shutil.rmtree(temp, ignore_errors=True)
 
     def test_bilingual_reply_sections_are_parsed_without_marker_leakage(self) -> None:
-        parts = Player._split_reply(
+        parts = split_reply(
             "<<emotion=happy>>\n"
             "<<speech=ja>>\n"
             "うん、面白いね。\n"

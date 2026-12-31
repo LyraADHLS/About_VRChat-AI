@@ -13,10 +13,16 @@ from collections import deque
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .config import Language
 from .turning import AngleTurn
+from .voice_activity import SpeechTiming
+
+if TYPE_CHECKING:
+    from .action import DispatchReceipt
+    from .conversation import DialogueInput
+    from .tts import TtsOutput
 
 __all__ = ["TurnTrace", "PlaybackTrace", "LatencyLog", "percentile"]
 
@@ -56,6 +62,53 @@ class TurnTrace:
 
     def mark(self, name: str) -> None:
         self.marks[name] = time.monotonic()
+
+    def record_action(self, receipt: DispatchReceipt, targets: set[str], steps: list[set[str]]) -> None:
+        """Log what the controller accepted, without claiming the game executed it."""
+        if receipt.requested or receipt.blocked:
+            action: dict[str, Any] = {
+                "dispatched": list(receipt.dispatched),
+                "details": list(receipt.details),
+                "blocked": dict(receipt.blocked),
+            }
+            if targets - set(receipt.dispatched) or targets.intersection({"pose_path", "motion_path", "view_path"}):
+                action["targets"] = sorted(targets)
+            if len(steps) > 1:
+                action["steps"] = [sorted(step) for step in steps]
+            self.actions.append(action)
+        if receipt.requested:
+            self.mark("action_requested")
+        if receipt.any_dispatched:
+            self.mark("action_sent")
+        if receipt.any_blocked:
+            self.mark("action_blocked")
+
+    def record_dialogue_input(self, inputs: DialogueInput) -> None:
+        """Measure input timing from the most recent player utterance."""
+        speech_inputs, opportunity = inputs.speech, inputs.opportunity
+        if speech_inputs:
+            latest = max(speech_inputs, key=lambda item: item.ts)
+            self.record_input(latest.ts, latest.speech_timing)
+        if inputs.asking_about_result:
+            self.mark("motion_result_question")
+        elif inputs.motion:
+            self.mark("motion_request")
+        if inputs.has_feedback and speech_inputs:
+            self.mark("motion_with_dialogue")
+        if opportunity:
+            self.mark("presence_opportunity")
+            self.mark(f"presence_{opportunity.kind}")
+        if not speech_inputs:
+            self.mark("autonomous")
+
+    def record_input(self, ready: float, speech: SpeechTiming | None = None) -> None:
+        """Measure from the last input that completed this turn, not earlier queued speakers."""
+        self.marks["input_ready"] = ready
+        if speech is not None:
+            self.marks.update(
+                speech_started=speech.started, speech_ended=speech.ended, speech_segmented=speech.segmented,
+                stt_started=speech.recognition_started, stt_done=speech.transcribed, speaker_done=speech.identified,
+            )
 
     def since_start_ms(self, name: str) -> float | None:
         stamp = self.marks.get(name)
@@ -107,6 +160,13 @@ class TurnTrace:
             "tts_ms": _round(self.tts_ms),
             "input_wait_ms": _round(self.gap_ms("input_ready", "prompt_ready")),
             "input_to_visible_ms": _round(self.gap_ms("input_ready", "first_visible")),
+            "vad_wait_ms": _round(self.gap_ms("speech_ended", "speech_segmented")),
+            "stt_queue_ms": _round(self.gap_ms("speech_segmented", "stt_started")),
+            "stt_ms": _round(self.gap_ms("stt_started", "stt_done")),
+            "speaker_ms": _round(self.gap_ms("stt_done", "speaker_done")),
+            "speech_end_to_input_ms": _round(self.gap_ms("speech_ended", "input_ready")),
+            "speech_end_to_visible_ms": _round(self.gap_ms("speech_ended", "first_visible")),
+            "speech_end_to_playback_ms": _round(self.gap_ms("speech_ended", "tts_playing")),
             "speech_rewrite_ms": _round(self.gap_ms("speech_rewrite_started", "speech_rewrite_done")),
             "previous_voice_wait_ms": _round(self.gap_ms("waiting_for_previous_voice", "previous_voice_released")),
             "tts_queue_ms": _round(self.gap_ms("tts_enqueued", "tts_synthesis_started")),
@@ -153,6 +213,14 @@ class PlaybackTrace:
     submitted_ms: int | None = None
     tail_wait_ms: int | None = None
     failure_stage: str = ""
+
+    def record_output(self, output: TtsOutput) -> None:
+        """Include the tail, even when the caption was already sent."""
+        if hasattr(output, "audio_seconds"):
+            self.audio_ms = round(1000 * output.audio_seconds)
+            self.submitted_ms = round(1000 * output.submitted_seconds)
+            self.tail_wait_ms = getattr(output, "tail_wait_ms", None)
+            self.failure_stage = getattr(output, "failure_stage", "")
 
     def observe(self, readings: dict[str, float | bool]) -> None:
         muted = readings.get("MuteSelf")
@@ -233,6 +301,8 @@ class LatencyLog:
         for key, label in (
             ("ttft_ms", "TTFT"), ("first_visible_ms", ui("首字可见", "First visible")),
             ("input_to_visible_ms", ui("输入到字幕", "Input to caption")),
+            ("speech_end_to_input_ms", ui("停声到输入", "Speech end to input")),
+            ("speech_end_to_playback_ms", ui("停声到开口", "Speech end to playback")),
             ("speech_rewrite_ms", ui("补写语音稿", "Speech rewrite")),
             ("tts_synthesis_ms", ui("语音合成", "Synthesis")), ("total_ms", ui("回复处理总计", "Total")),
         ):

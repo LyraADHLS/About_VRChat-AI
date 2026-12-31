@@ -71,7 +71,7 @@ class BalanceTests(unittest.IsolatedAsyncioTestCase):
             d._start_motion = Mock()
             d.start_posture_control()
             d._standing_pose["torso"] = (.15, .14)
-            d._publish_pose("torso", (.29, .1))
+            d._pose_values["torso"] = (.29, .1)
             plan = parse_control_line("<<pose_path=650:torso:keep:0.35/hold:1600>>")
             await d.apply(plan, offer_pose_continuation=autonomous)
             start = d._pose_paths["torso"][0]
@@ -443,7 +443,7 @@ class BalanceTests(unittest.IsolatedAsyncioTestCase):
                 def tick():
                     nonlocal now
                     now += .012
-                    d._advance_posture(now, d._sample_pose_time(now), .012)
+                    d._motion_tick(now, now - .012)
                     return tuple(params.get(k, 0.) for k in ("Side", "Drop", "RA", "K"))
 
                 with patch("aiplayer.action.time.monotonic", side_effect=lambda: now):
@@ -524,7 +524,7 @@ class BalanceTests(unittest.IsolatedAsyncioTestCase):
                     nonlocal now
                     for _ in range(count):
                         now += .012
-                        d._advance_pose_paths(d._sample_pose_time(now))
+                        d._motion_tick(now, now - .012)
                         yield tuple(params.get(k, 0.) for k in ("Drop", "K", "RK"))
 
                 with patch("aiplayer.action.time.monotonic", side_effect=lambda: now):
@@ -560,7 +560,7 @@ class BalanceTests(unittest.IsolatedAsyncioTestCase):
                     nonlocal now
                     for _ in range(count):
                         now += .012
-                        d._advance_posture(now, d._sample_pose_time(now), .012)
+                        d._motion_tick(now, now - .012)
                         yield tuple(values.get(k, 0.) for k in ("Drop", "K", "RK", "Waist"))
 
                 with patch("aiplayer.action.time.monotonic", side_effect=lambda: now):
@@ -933,12 +933,12 @@ class YawTests(unittest.IsolatedAsyncioTestCase):
     async def test_missing_feedback_releases_an_old_timed_turn(self):
         await self.start("right:normal:1200")
         self.d._advance_motion(10.)
-        self.assertGreater(self.d._head_horizontal.current, 0)
+        self.assertGreater(self.d._look.horizontal, 0)
         result = await self.start("left:80deg")
         self.assertIn(("view", "missing_live_angular_velocity"), result.blocked)
         self.d._advance_motion(10.012)
-        self.assertEqual(self.d._head_horizontal.current, 0)
-        self.assertNotIn("head", self.d._motion_request)
+        self.assertEqual(self.d._look.horizontal, 0)
+        self.assertNotIn("朝向与镜头输入：", self.d.body_state_text())
 
     async def test_horizontal_turn_never_inherits_the_previous_pitch_ramp(self):
         for command in ("head=left:normal:500", "head=right:180deg", "view_path=left:soft:900",
@@ -948,7 +948,7 @@ class YawTests(unittest.IsolatedAsyncioTestCase):
                 await self.start("down:soft:700")
                 for i in range(13):
                     self.d._advance_motion(10 + i * .012)
-                self.assertLess(self.d._head_vertical.current, -.3)
+                self.assertLess(self.d._look.vertical, -.3)
                 self.d.note_avatar_parameter("AngularY", 0., observed_at=10.16)
                 with patch("aiplayer.action.time.monotonic", return_value=10.16):
                     plan = Guard(self.safety).clamp(parse_control_line(f"<<{command}>>"))
@@ -958,8 +958,8 @@ class YawTests(unittest.IsolatedAsyncioTestCase):
                     now = 10.16 + .012 * i
                     self.d.note_avatar_parameter("AngularY", 0., observed_at=now)
                     self.d._advance_motion(now)
-                    self.assertEqual(self.d._head_vertical.current, 0.)
-                self.assertNotEqual(self.d._head_horizontal.current, 0.)
+                    self.assertEqual(self.d._look.vertical, 0.)
+                self.assertNotEqual(self.d._look.horizontal, 0.)
                 # A previous receipt must be valid input for the same control.
                 again = parse_control_line(f"<<{receipt.details[0]}>>")
                 self.assertFalse(again.blocked)
@@ -1000,7 +1000,7 @@ class YawTests(unittest.IsolatedAsyncioTestCase):
         await self.start("left:90deg")
         self.d._advance_motion(10.6)
         self.assertFalse(self.d.tracking_turn)
-        self.assertEqual(self.d._head_horizontal.current, 0)
+        self.assertEqual(self.d._look.horizontal, 0)
 
     async def simulate_turn(self, target, speed, lag, start=10.):
         self.d.note_avatar_parameter("AngularY", 0., observed_at=start)
@@ -1016,7 +1016,7 @@ class YawTests(unittest.IsolatedAsyncioTestCase):
             yaw += rate * .012
             self.d.note_avatar_parameter("AngularY", rate, observed_at=now)
             self.d._advance_motion(now)
-            queue.append(self.d._head_horizontal.current)
+            queue.append(self.d._look.horizontal)
             if not self.d.tracking_turn and not any(queue):
                 break
         return yaw
@@ -1085,7 +1085,7 @@ class YawTests(unittest.IsolatedAsyncioTestCase):
                     at = 10. + .012 * i
                     self.d.note_avatar_parameter("AngularY", 0., observed_at=at)
                     self.d._advance_motion(at)
-                self.assertLess(self.d._head_horizontal.current, 0)
+                self.assertLess(self.d._look.horizontal, 0)
                 if kind == "avatar":
                     self.d.note_avatar_change()
                 elif kind == "stop":
@@ -1101,7 +1101,7 @@ class YawTests(unittest.IsolatedAsyncioTestCase):
                 elif kind == "gap":
                     self.d.note_avatar_parameter("AngularY", -120., observed_at=10.40)
                 self.d._advance_motion(10.21 if kind == "reverse" else 10.52)
-                self.assertEqual(self.d._head_horizontal.current, 0.)
+                self.assertEqual(self.d._look.horizontal, 0.)
                 self.assertFalse(self.d.tracking_turn)
 
 
@@ -1470,7 +1470,7 @@ class PalmTests(unittest.IsolatedAsyncioTestCase):
         with patch("aiplayer.action.time.monotonic", return_value=at):
             self.assertIn("右手（参数回读估计）", d.body_state_text())
         d.note_avatar_parameter(names[1], -.1, observed_at=at)
-        self.assertFalse(d._arm_readback(at, fingers=("left_fingers",)))
+        self.assertFalse(d.feedback.arm(at, fingers=("left_fingers",)))
 
     async def test_fingertip_feedback_uses_one_sample_and_the_received_shape(self):
         avatar = self.fingertip_avatar()
@@ -1485,6 +1485,7 @@ class PalmTests(unittest.IsolatedAsyncioTestCase):
         hold = d._palm_hold
         at = hold.arrival + .25
         d._advance_pose_paths(at)
+        d._publish_motion()
         axes = d._arm_positions()
         for i, (key, value) in enumerate(zip(avatar.arm_model.parameters, axes)):
             level = avatar.arm_model.levels[i % 6]
@@ -1820,6 +1821,7 @@ class PalmTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(receipt.confirmed)
                 start = self.d._pose_paths["left"][0]
                 self.d._advance_pose_paths(start + 1.5)
+                self.d._publish_motion()
                 left, right = source.hands(self.d._arm_positions())
                 self.assertAlmostEqual(np.linalg.norm(left.point - right.point) * 100, gap, delta=.6)
                 self.assertLess(left.normal @ right.normal, -.95)
@@ -1901,10 +1903,10 @@ class PalmTests(unittest.IsolatedAsyncioTestCase):
         d.note_avatar_parameter(names[0], .7, observed_at=10.13)
         d.note_avatar_sample({"AngularY": .8}, observed_at=10.14)
         d.note_avatar_sample(dict.fromkeys(names, .3), observed_at=9.9)
-        self.assertEqual(d._arm_readback(10.2), (.2,) * 12)
-        self.assertEqual(d._observed_arm("left", 10.2), (.2,) * 5)
-        self.assertEqual(d._feedback(names[0], 10.2), .7)
-        self.assertFalse(d._arm_readback(10.2, since=10.1))
+        self.assertEqual(d.feedback.arm(10.2), (.2,) * 12)
+        self.assertEqual(d.feedback.observed_arm("left", 10.2), (.2,) * 5)
+        self.assertEqual(d.feedback.value(names[0], 10.2), .7)
+        self.assertFalse(d.feedback.arm(10.2, since=10.1))
         self.assertIn("按参数回读估计", d.body_sense_text(10.2))
         self.assertNotIn("厘米）", d.body_sense_text(10.2))
         self.assertEqual(d.body_sense_text(10.6), "")
@@ -1918,11 +1920,11 @@ class PalmTests(unittest.IsolatedAsyncioTestCase):
         for axis, bad in (("A0", -.2), ("A7", -.2), ("A10", 1.4), ("A5", -1.2)):
             for name in self.avatar.arm_model.parameters:
                 self.d.note_avatar_parameter(name, bad if name == axis else 0., observed_at=100.)
-            self.assertEqual(self.d._arm_readback(100.), ())
+            self.assertEqual(self.d.feedback.arm(100.), ())
         for name in self.avatar.arm_model.parameters:
             self.d.note_avatar_parameter(name, .2, observed_at=100.1 if name == "A7" else 100.)
-        self.assertEqual(self.d._arm_readback(100.12), ())
-        self.assertEqual(self.d._arm_readback(100.12, side="left"), (.2,) * 6)
+        self.assertEqual(self.d.feedback.arm(100.12), ())
+        self.assertEqual(self.d.feedback.arm(100.12, side="left"), (.2,) * 6)
 
     async def test_changing_finger_shape_interrupts_the_relaxed_palm_estimate(self):
         await self.d.apply(parse_control_line("<<palms=0:2000>>"))

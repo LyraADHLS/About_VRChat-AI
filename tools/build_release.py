@@ -29,7 +29,11 @@ def package_files() -> dict[str, Path]:
         "requirements-stt.txt", "requirements-tts.txt", "requirements-edge.txt",
         "requirements-vision.txt", "tools/setup_sensevoice.py", "tools/vrchat_audio_setup.py",
         "aiplayer/motion_request.py", "aiplayer/turning.py", "aiplayer/arm_kinematics.py", "aiplayer/finger_kinematics.py",
-        "aiplayer/photos.py", "aiplayer/scene_match.py",
+        "aiplayer/photos.py", "aiplayer/scene_match.py", "aiplayer/action_plan.py", "aiplayer/trajectory.py",
+        "aiplayer/pose_presets.py", "aiplayer/locomotion.py", "aiplayer/body_feedback.py",
+        "aiplayer/voice_activity.py", "aiplayer/conversation.py", "aiplayer/reply.py", "aiplayer/playback.py",
+        "aiplayer/brain/dialogue.py", "aiplayer/brain/motion.py", "aiplayer/brain/memory.py",
+        "aiplayer/brain/memory_edit.py", "aiplayer/brain/reflection.py",
         "tools/calibrate_arms.py", "tools/MeasureArms.cs", "tools/MeasureFingers.cs", "tools/ArmHandoff.cs",
         "tools/ObserverMotion.cs", "tools/StanceHandoff.cs",
     }

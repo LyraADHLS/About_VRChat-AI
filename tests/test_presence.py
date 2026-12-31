@@ -14,7 +14,7 @@ from aiplayer.config import Avatar, load_config
 from aiplayer.contact import ContactTarget
 from aiplayer.latency import LatencyLog
 from aiplayer.logtail import LogEvent
-from aiplayer.motion_request import MotionRequest
+from aiplayer.motion_request import MotionRequest, preserve_turn_units
 from aiplayer.osc import VRChatOSC
 from aiplayer.posture import BalanceGoal
 from aiplayer.presence import AttentionFocus, Presence
@@ -745,7 +745,7 @@ class PresenceTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(text=text, pulse=pulse):
                 plan = parse_control_line("<<" + pulse + ">>")
                 self.assertIsNotNone(plan)
-                self.assertIs(player._preserve_turn_units(plan, text), plan)
+                self.assertIs(preserve_turn_units(plan, text, player.cfg.avatar), plan)
 
     async def test_checking_hand_or_turn_result_is_not_a_new_request(self):
         for question in ("刚才手合上了吗？", "双手合十了吗", "向左转了八十度吗", "你转到90度了吗？",
@@ -1638,9 +1638,8 @@ class PresenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(no_transcript.opportunity(40, 25))
 
     async def test_model_sees_calibrated_yaw_floor(self):
-        player = self.player("<<silence>>")
         avatar = load_config(Path(__file__).resolve().parents[1] / "config.toml").avatar
-        player.dispatcher._avatar = avatar
+        player = self.player("<<silence>>", avatar=avatar)
         await player._run_turn([])
         context = player.llm.messages[-1][-1]["content"]
         self.assertIn("非零水平目标的幅度至少抬到 0.6", context)
@@ -1888,10 +1887,8 @@ class PresenceTests(unittest.IsolatedAsyncioTestCase):
             await player.dispatcher.aclose()
 
     async def test_desktop_glance_only_sends_eye_input_and_releases(self):
-        player = self.player("<<silence gaze=left-up:normal:120>>")
         avatar = load_config(Path(__file__).resolve().parents[1] / "config.toml").avatar
-        player.dispatcher._avatar = avatar
-        player.cfg = replace(player.cfg, avatar=avatar)
+        player = self.player("<<silence gaze=left-up:normal:120>>", avatar=avatar)
         try:
             await player._run_turn([])
             self.assertIn("gaze=left:soft:500", player.llm.messages[0][0]["content"])
@@ -1912,9 +1909,8 @@ class PresenceTests(unittest.IsolatedAsyncioTestCase):
         player = self.player(
             "<<silence motion_path=move:back:normal:400 activity=换个朝向>>",
             "<<silence motion_path=gaze:left:soft:200/head:left:normal:200>>",
-            "<<silence>>", allow_move=True,
+            "<<silence>>", allow_move=True, avatar=Avatar(capabilities={"gaze": True}),
         )
-        player.dispatcher._avatar = replace(player.cfg.avatar, capabilities={"gaze": True})
         player._exit_after_turns = 3
         player.feed("开始活动")
         try:
@@ -1932,18 +1928,21 @@ class PresenceTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await player.dispatcher.aclose()
 
-    async def test_gaze_capability_and_still_gate(self):
+    async def test_unsupported_gaze_rejects_the_entire_path(self):
+        player = self.player("<<silence motion_path=head:left:normal:200/gaze:up:soft:200>>")
+        self.addAsyncCleanup(player.dispatcher.aclose)
+        await player._run_turn([])
+        self.assertIn("gaze_disabled", player.dispatcher.body_state_text())
+        self.assertFalse(player.dispatcher._motion_task)
+
+    async def test_standing_still_releases_and_blocks_gaze(self):
         player = self.player(
-            "<<silence motion_path=head:left:normal:200/gaze:up:soft:200>>",
             "<<silence gaze=right:normal:2000>>",
             "<<silence idle=still>>",
             "<<silence gaze=down:normal:300>>",
+            avatar=Avatar(capabilities={"gaze": True}),
         )
         try:
-            await player._run_turn([])
-            self.assertIn("gaze_disabled", player.dispatcher.body_state_text())
-            self.assertFalse(player.dispatcher._motion_task)
-            player.dispatcher._avatar = replace(player.cfg.avatar, capabilities={"gaze": True})
             for _ in range(3):
                 await player._run_turn([])
             eye = [args for _, addr, args in player.osc.sent if addr == "/tracking/eye/CenterPitchYaw"]
@@ -2081,13 +2080,12 @@ class PresenceTests(unittest.IsolatedAsyncioTestCase):
             await player.dispatcher.aclose()
 
     async def test_lapwing_wave_uses_integer_emote_and_integer_release(self):
-        player = self.player("<<gesture=wave>>")
         profile = Path(__file__).resolve().parents[1] / "avatar_profiles/lapwing_goodend.toml"
         with tempfile.TemporaryDirectory() as directory:
             config = Path(directory) / "config.toml"
             config.write_text(f'[avatar]\nprofile_file="{profile.as_posix()}"\n', encoding="utf-8")
             avatar = load_config(config).avatar
-        player.dispatcher._avatar = avatar
+        player = self.player("<<gesture=wave>>", avatar=avatar)
         try:
             await player._run_turn([])
             await asyncio.sleep(0)

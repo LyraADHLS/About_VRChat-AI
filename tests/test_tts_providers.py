@@ -195,7 +195,7 @@ class TtsProviderTests(unittest.TestCase):
             release = threading.Event()
             elapsed = 0.
 
-            def synth(text, *, language):
+            def synth(text, *, language, draft=None):
                 nonlocal elapsed
                 calls.append(text)
                 # The first request needs four seconds per second of speech.
@@ -286,6 +286,21 @@ class TtsProviderTests(unittest.TestCase):
             release, second, corrected = threading.Event(), threading.Event(), threading.Event()
             requests, played, captions = [], [], []
 
+            if outcome == "timeout":
+                # The first voice times out only when the second is ready.
+                wait_idle = output.wait_idle
+                def time_out_once(timeout, *, cancel=None):
+                    output.wait_idle = wait_idle
+                    release.wait(4)
+                    return False
+                output.wait_idle = time_out_once
+                prepare = output.prepare_next
+                def signal_ready(text, language):
+                    item = prepare(text, language)
+                    item.audio.add_done_callback(lambda _: second.set())
+                    return item
+                output.prepare_next = signal_ready
+
             if split:
                 # Both drafts queue behind the first reply's tail. Wait for
                 # submission, since synthesis must not start until release.
@@ -298,11 +313,11 @@ class TtsProviderTests(unittest.TestCase):
 
                 output.prepare_next = observe
 
-            def synth(text, *, language):
+            def synth(text, *, language, draft=None):
                 requests.append(text)
                 if split and len(requests) == 2:
                     release.wait(5)
-                elif len(requests) == 2:
+                elif len(requests) == 2 and outcome != "timeout":
                     second.set()
                     if outcome == "failure":
                         raise TTSError("offline", stage="connection")
@@ -315,7 +330,7 @@ class TtsProviderTests(unittest.TestCase):
                     played.append(wav.getnframes())
                 output._mark_playback_started()
                 if len(played) == 1:
-                    release.wait(5)
+                    (output._cancel if outcome == "timeout" else release).wait(5)
 
             output._gpt_sovits_audio, output._play = synth, play
             self.assertTrue(output.start())
@@ -350,9 +365,9 @@ class TtsProviderTests(unittest.TestCase):
                     self.assertEqual(captions, ["前句。", "改口。"])
                 else:
                     self.assertEqual(len(requests), 2)
-                    self.assertEqual(played, [2400, 4800] if outcome == "ok" else [2400])
+                    self.assertEqual(played, [2400, 4800] if outcome in {"ok", "timeout"} else [2400])
                 self.assertEqual(len(captions), 1 if outcome == "room" else 2)
-                if outcome == "ok":
+                if outcome in {"ok", "timeout"}:
                     r = player.latency._recent[-1]
                     self.assertEqual(r["tts_first_audio_ms"], 200)
                     self.assertIn("tts_preparing_during_playback", r["marks_s"])
@@ -368,7 +383,7 @@ class TtsProviderTests(unittest.TestCase):
                 osc.close()
             self.assertEqual(list(Path(temp).glob("*.wav")), [ref])
 
-        for outcome in ("ok", "failure", "room", "revision", "revision_behind_tail"):
+        for outcome in ("ok", "failure", "room", "revision", "revision_behind_tail", "timeout"):
             with self.subTest(outcome=outcome), _output_dir() as temp:
                 asyncio.run(run(outcome, temp))
 
@@ -382,7 +397,7 @@ class TtsProviderTests(unittest.TestCase):
             calls, played = [], []
             hold, ready = threading.Event(), threading.Event()
 
-            def synth(text, *, language):
+            def synth(text, *, language, draft=None):
                 calls.append(text)
                 if len(calls) == 3:
                     ready.set()
@@ -457,6 +472,10 @@ class TtsProviderTests(unittest.TestCase):
                 release.set()
                 self.assertTrue(output.wait_idle(2))
                 self.assertEqual(played, ["1.wav", "2.wav"])
+                playback = output.playback
+                self.assertLessEqual(playback.started, playback.first_ended)
+                self.assertLessEqual(playback.first_ended, playback.tail_started)
+                self.assertLessEqual(playback.tail_started, playback.ended)
                 self.assertEqual(calls, [("我想起来我们上次说到哪里了。", "zh"), ("先去看看海吧。", "zh")])
                 self.assertEqual(list(Path(temp).glob("*.wav")), [ref])
             finally:
@@ -528,6 +547,8 @@ class TtsProviderTests(unittest.TestCase):
                         voice.enqueue("下一轮。")
                         raise TTSError("播放设备断开")
                     voice._mark_playback_started()
+                    if path.name == "first.wav" and not voice._cancel.wait(2):
+                        raise AssertionError("expected interruption during first playback")
 
                 voice._synthesize, voice._play = synth, play
                 self.assertTrue(voice.start())
@@ -536,10 +557,15 @@ class TtsProviderTests(unittest.TestCase):
                     self.assertTrue(tail_started.wait(2))
                     if not fail_device:
                         self.assertTrue(voice.wait_playback_started(1))
+                        interrupted = voice.playback
                         voice.interrupt()
                         voice.enqueue("下一轮。")
                     self.assertTrue(cancelled.wait(2))
                     self.assertTrue(voice.wait_idle(2))
+                    if not fail_device:
+                        self.assertIsNotNone(interrupted.ended)
+                        self.assertIsNone(interrupted.first_ended)
+                        self.assertIsNone(interrupted.tail_started)
                     self.assertEqual(played, ["first.wav", "next.wav"])
                     self.assertEqual("播放设备断开" in str(logs), fail_device)
                     self.assertEqual(list(Path(temp).glob("*.wav")), [ref])
@@ -799,6 +825,64 @@ class TtsProviderTests(unittest.TestCase):
             silent_path.write_bytes(_wav_bytes(sample=0))
             with self.assertRaisesRegex(TTSError, "全静音"):
                 TtsOutput._validate_wav(silent_path)
+
+    def test_expiring_playback_preserves_only_the_next_live_request(self) -> None:
+        normal = _TtsHandler.do_POST
+        for held in ("next", "tail", "then_interrupt"):
+            waiting, release = threading.Event(), threading.Event()
+            played = []
+
+            def respond(handler):
+                if len(_TtsHandler.requests) != 1:
+                    return normal(handler)
+                waiting.set()
+                release.wait(5)
+                try:
+                    normal(handler)
+                except ConnectionError:  # The old tail or an abandoned draft was cancelled.
+                    pass
+
+            with (self.subTest(held=held), patch.object(_TtsHandler, "do_POST", respond),
+                  _output_dir() as temp, _server(response_type="audio/wav", response_body=_wav_bytes()) as url):
+                ref = Path(temp) / "ref.wav"
+                ref.write_bytes(_wav_bytes())
+                output = TtsOutput(Tts(enabled=True, provider="gpt-sovits", base_url=url,
+                                       ref_audio=str(ref), ref_text="参考", whole_turn=True,
+                                       early_sentence=held == "tail", playback=True, output_dir=temp))
+
+                def play(path):
+                    played.append(path.stat().st_size)
+                    output._mark_playback_started()
+                    if len(played) == 1:
+                        output._cancel.wait(5)
+
+                output._play = play
+                self.assertTrue(output.start())
+                try:
+                    output.enqueue("我想起来我们上次说到哪里了。先去看看海吧。", language="zh")
+                    self.assertTrue(output.wait_playback_started(3))
+                    item = output.prepare_next("下一句。", "zh")
+                    self.assertTrue(waiting.wait(3))
+                    output.expire_playback()
+                    self.assertTrue(output.wait_idle(2))
+                    self.assertEqual(output.failure_stage, "playback")
+                    self.assertNotIn("GPT-SoVITS", output.last_error)
+                    if held == "then_interrupt":
+                        output.interrupt()
+                        with self.assertRaises(TTSError):
+                            item.audio.result(timeout=2)
+                    output.enqueue_next(item, hold=False)
+                    release.set()
+                    self.assertTrue(output.wait_idle(3))
+                    self.assertEqual(len(played), 1 if held == "then_interrupt" else 2)
+                    if held != "then_interrupt":
+                        self.assertIsNone(output.last_error)
+                        self.assertEqual(output.failure_stage, "")
+                        requests = [entry["json"]["text"] for entry in _TtsHandler.requests]
+                        self.assertEqual(requests.count("下一句。"), 1)
+                finally:
+                    release.set()
+                    output.close()
 
     def test_interrupted_http_read_does_not_hold_the_next_reply(self) -> None:
         waiting = threading.Event()

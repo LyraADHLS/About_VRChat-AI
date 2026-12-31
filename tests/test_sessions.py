@@ -1,6 +1,7 @@
 """Offline checks at the boundary between local chat, a room and its successor."""
 
 import asyncio
+import importlib
 import json
 import tempfile
 import threading
@@ -15,8 +16,10 @@ from aiplayer.config import Avatar, load_config
 from aiplayer.latency import LatencyLog, PlaybackTrace
 from aiplayer.logtail import LogEvent
 from aiplayer.osc import VRChatOSC
-from aiplayer.presence import AttentionFocus
+from aiplayer.presence import AttentionFocus, PreparingSpeech
 from aiplayer.runtime import Input, Player
+from aiplayer.tts import PlaybackProgress
+from aiplayer.voice_activity import SpeechTiming
 
 
 class Conversation:
@@ -102,6 +105,34 @@ class LiveSession(unittest.IsolatedAsyncioTestCase):
     def change_room(self, p):
         p._handle_event(LogEvent("world", "Joining", data={"world": "second"}))
 
+    async def test_delayed_recognition_uses_onset_relative_to_actual_audio_and_clears_on_room_change(self):
+        voice = Voice()
+        voice.play.set()
+        voice.finished.set()
+        begin = time.monotonic() - 10
+        voice.playback = PlaybackProgress(begin, begin + 2, begin + 4, begin + 6)
+        p = self.player("先去海边。再去看灯。", "<<silence>>", "<<silence>>", voice=voice)
+        await p._run_turn([Input("我们去哪？", "甲", source="chat", ts=begin - 2)])
+        batch = []
+        for seconds in (-1, 1, 3, 5, 7):
+            stamp = begin + seconds
+            p._on_stt_transcript("还有呢？", "zh", timing=SpeechTiming(
+                stamp, stamp + .5, stamp + 2, stamp + 2.1, stamp + 2.2, stamp + 2.3,
+            ))
+            batch.append(p.inputs.get_nowait())
+        await p._run_turn(batch)
+        state = str(p.llm.prompts[1])
+        self.assertIn("第1条在你上次开口前", state)
+        self.assertIn("第2条开始时你上句刚播放了约 1.0 秒", state)
+        self.assertIn("第3条开始时你只播完了首段", state)
+        self.assertIn("第4条开始时你已播完首段，后半段正在播", state)
+        self.assertNotIn("第5条开始时", state)
+        self.assertEqual(p.latency._recent[-1]["vad_wait_ms"], 1500)
+        self.assertIsNone(p.latency._recent[-1]["speech_end_to_playback_ms"])
+        self.change_room(p)
+        await p._run_turn([replace(batch[1], ts=time.monotonic())])
+        self.assertNotIn("你上句刚播放", str(p.llm.prompts[-1]))
+
     async def test_untrusted_lookup_and_edit_cannot_export_or_modify_archive(self):
         voice = Voice()
         voice.play.set()
@@ -124,6 +155,15 @@ class LiveSession(unittest.IsolatedAsyncioTestCase):
         await p._run_turn([Input(query, "控制台")])
         self.assertIn("海蓝船票", str(self.logs))
         self.assertNotIn("海蓝船票", str((p.llm.prompts, self.display, voice.items, p.osc.sent, p.memory.render())))
+
+    async def test_world_change_clears_action_history_from_the_previous_room(self):
+        p = self.player()
+        d = p.dispatcher
+        await d.apply(parse_control_line("<<head=left:0.5:300>>"))
+        self.assertIn("head=left", d.body_state_text())
+        self.change_room(p)
+        self.assertNotIn("head=left", d.body_state_text())
+        self.assertFalse(d.finite_motion_active)
 
     async def test_world_change_invalidates_queued_inputs_but_preserves_new_ones(self):
         p = self.player("<<action=none>>\n现在可以了。")
@@ -190,6 +230,9 @@ class LiveSession(unittest.IsolatedAsyncioTestCase):
     async def test_correction_replaces_only_unheard_answer_and_its_gesture(self):
         from aiplayer.tts import TtsOutput
 
+        # The two-second window measures the handoff to the fake synthesizer.
+        # Keep the HTTP library's first import outside that window.
+        await asyncio.to_thread(importlib.import_module, "aiohttp")
         p = self.player("<<gesture=wave focus=consider:沙滩晚霞>>\n海边好啊。",
                         "<<action=none say=revise focus=consider:山里的萤火虫>>\n就去山里吧。")
         folder = tempfile.TemporaryDirectory()
@@ -253,6 +296,38 @@ class LiveSession(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(p.presence.preparing)
         self.assertEqual(p.presence.focus.subject, "山里的萤火虫")
         self.assertNotIn("沙滩晚霞", str(p.llm.prompts[-1]))
+
+    async def test_already_posted_supplements_get_one_review_without_claiming_another_voice(self):
+        for last in ("甲", "乙", "环境音频"):
+            with self.subTest(last=last):
+                voice = EditableVoice()
+                p = self.player("先去海边。", "<<say=revise>>\n去山里。", voice=voice)
+                p._exit_after_turns = 2
+                task = asyncio.create_task(p._turns())
+                try:
+                    p._queue_player_input(Input("去海边吧。", "甲", source="stt"))
+                    self.assertTrue(await asyncio.to_thread(voice.started_waiting.wait, 1))
+                    p.llm.requested.clear()
+                    for text, name in [("等一下。", "甲"), ("去山里吧。", last)]:
+                        p._queue_player_input(Input(text, name, source="stt"))
+                    if last == "甲":
+                        await asyncio.wait_for(p.llm.requested.wait(), 1)
+                    else:
+                        await asyncio.sleep(0)
+                        self.assertFalse(p.llm.requested.is_set())
+                        voice.play.set()
+                        voice.finished.set()
+                    await asyncio.wait_for(task, 2)
+                    self.assertEqual(len(p.llm.prompts), 2)
+                    self.assertEqual(p.llm.prompts[1][-1]["content"], f"甲：等一下。\n{last}：去山里吧。")
+                    self.assertEqual("【未播草稿】" in str(p.llm.prompts[1]), last == "甲")
+                    self.assertEqual(self.display, ["去山里。"] if last == "甲" else ["先去海边。", "去山里。"])
+                    self.assertTrue(p.inputs.empty())
+                finally:
+                    voice.play.set()
+                    voice.finished.set()
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
 
     async def test_independent_followup_silence_or_other_speaker_keeps_the_first_answer(self):
         for who, response, extra in (
@@ -936,6 +1011,35 @@ class LiveSession(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(any("action_sent" in t["marks_s"] for t in p.latency._recent), case == "repaired")
                 if case == "held":
                     self.assertEqual(p.dispatcher._pose_paths["waist"], original)
+
+    async def test_inflight_gesture_cannot_follow_a_replaced_speech_draft(self):
+        p = self.player(avatar=Avatar(body_axes={"waist": ("Bend",)}))
+        original = PreparingSpeech(1, time.monotonic(), "我选靠窗的。", None, False, allow_body_cue=True)
+        p.presence.preparing = original
+        resume = asyncio.Event()
+
+        class SlowGesture(Conversation):
+            async def stream(self, messages, model=None):
+                yield "<<silence sync=speech "
+                self.requested.set()
+                await resume.wait()
+                yield "pose_path=500:waist:0.15>>"
+
+        p._body_llm = SlowGesture()
+        feedback = Input("站姿", "", source="motion", quiet_body_review=True)
+        gesture = asyncio.create_task(p._run_motion_turn([feedback], background=True))
+        try:
+            await asyncio.wait_for(p._body_llm.requested.wait(), 1)
+            # A new draft can replace the original even within the same turn.
+            replacement = replace(original, text="还是坐外面吧。")
+            p.presence.preparing = replacement
+        finally:
+            resume.set()
+            await asyncio.wait_for(gesture, 2)
+        self.assertIsNone(original.cue)
+        self.assertIsNone(replacement.cue)
+        self.assertIn("speech_cue_skipped", p.latency._recent[-1]["marks_s"])
+        self.assertFalse(p.dispatcher.finite_motion_active)
 
     async def test_body_cannot_attach_a_step_or_persistent_hold_to_a_reply(self):
         avatar = Avatar(body_axes={"waist": ("Bend",), "pelvis": ("X", "Z", "Y")})

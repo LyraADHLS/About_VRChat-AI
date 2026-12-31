@@ -32,7 +32,7 @@ from .config import Language, Tts
 
 _T = TypeVar("_T")
 
-__all__ = ["TTSError", "TtsOutput", "list_sapi_voices"]
+__all__ = ["PlaybackProgress", "TTSError", "TtsItem", "TtsOutput", "list_sapi_voices"]
 
 
 class TTSError(RuntimeError):
@@ -52,8 +52,17 @@ _MAX_AUDIO_BYTES = 32 * 1024 * 1024
 _MIN_AUDIO_SECONDS = 0.05
 
 
+@dataclass
+class PlaybackProgress:
+    """Local output boundaries for one reply. Only the playback worker writes them."""
+    started: float | None = None
+    first_ended: float | None = None
+    tail_started: float | None = None
+    ended: float | None = None
+
+
 @dataclass(frozen=True)
-class _TtsItem:
+class TtsItem:
     first: str
     tail: str
     language: str
@@ -188,7 +197,7 @@ class TtsOutput:
         self.cfg = cfg
         self._ui = (language or Language()).ui
         self._log = logger or (lambda _message: None)
-        self._queue: queue.Queue[_TtsItem | None] = queue.Queue()
+        self._queue: queue.Queue[TtsItem | None] = queue.Queue()
         self._condition = threading.Condition()
         self._pending = 0
         self._generation = 0
@@ -204,6 +213,7 @@ class TtsOutput:
         self._cancel = threading.Event()
         self._playback_started = threading.Event()
         self._play_committed = False
+        self.playback = PlaybackProgress()
         self.playback_level = 0.0
         self.first_audio_seconds = 0.0
         self.audio_seconds = 0.0
@@ -212,7 +222,9 @@ class TtsOutput:
         self._playback_device_logged = False
         self._proc: subprocess.Popen[str] | None = None
         self._proc_lock = threading.Lock()
-        self._request: asyncio.Task | None = None
+        # Only a draft prepared *behind* playback carries a generation here.
+        # A device timeout must stop the current tail, not that next request.
+        self._requests: dict[asyncio.Task, int | None] = {}
         self._request_lock = threading.Lock()
         self._api_key = ""
         self._provider = cfg.provider.strip().lower()
@@ -372,15 +384,15 @@ class TtsOutput:
         """提交一句话；返回时不会等待合成或播放。"""
         self._enqueue(text, language=language, start_gate=None)
 
-    def _make_item(self, text: str, language: str, gate: threading.Event | None = None) -> _TtsItem:
+    def _make_item(self, text: str, language: str, gate: threading.Event | None = None) -> TtsItem:
         # Decide once. Prefetch and playback must use exactly the same boundary.
         first, tail = text, ""
         if (self._provider == "gpt-sovits" and self.cfg.early_sentence and self.cfg.whole_turn
                 and self.cfg.playback and not self.cfg.keep_audio):
             first, tail = _sentence_pair(text, self._synthesis_ratio)
-        return _TtsItem(first, tail, language, self._generation, time.monotonic(), gate)
+        return TtsItem(first, tail, language, self._generation, time.monotonic(), gate)
 
-    def prepare_next(self, text: str, language: str) -> _TtsItem | None:
+    def prepare_next(self, text: str, language: str) -> TtsItem | None:
         """Use idle synthesis time during playback, without joining the playing turn."""
         if self._provider != "gpt-sovits" or not self.cfg.whole_turn or not self.cfg.playback:
             return None
@@ -394,12 +406,12 @@ class TtsOutput:
                 started = time.monotonic()
                 if item.generation != self._generation:
                     raise TTSError("已取消上一轮语音")
-                data = self._gpt_sovits_audio(item.first, language=item.language)
+                data = self._gpt_sovits_audio(item.first, language=item.language, draft=item.generation)
                 return started, data, time.monotonic()
 
             return replace(item, audio=self._synthesis.submit(fetch))
 
-    def enqueue_next(self, item: _TtsItem, *, hold: bool) -> threading.Event | None:
+    def enqueue_next(self, item: TtsItem, *, hold: bool) -> threading.Event | None:
         gate = threading.Event() if hold else None
         self._put(replace(item, start_gate=gate))
         return gate
@@ -433,7 +445,7 @@ class TtsOutput:
         )
         self._put(self._make_item(cleaned, target_language or "auto", start_gate))
 
-    def _put(self, item: _TtsItem) -> None:
+    def _put(self, item: TtsItem) -> None:
         with self._condition:
             if self._closed or item.generation != self._generation:
                 return
@@ -485,8 +497,25 @@ class TtsOutput:
 
     def interrupt(self) -> None:
         """停止当前声音并清空待播放句子。"""
+        self._stop(playback_only=False)
+
+    def expire_playback(self) -> None:
+        """Stop a stalled utterance without invalidating the next unsubmitted draft."""
+        self._stop(playback_only=True)
+
+    def _stop(self, *, playback_only: bool) -> None:
         with self._condition:
-            self._generation += 1
+            if playback_only and (not self._pending or self._cancel.is_set()):
+                return
+            playing = self._playback_started.is_set()
+            if playback_only and playing:
+                # The tail's HTTP cancellation is a consequence of this stop.
+                # Record the cause before the worker can report a provider error.
+                self.failure_stage = "playback"
+                self._last_error = self._ui("未能等到播放结束，已停止本句", "Stopped while waiting for playback.")
+            keep_next = playback_only and playing and self._pending == 1
+            if not keep_next:
+                self._generation += 1
             self._cancel.set()
             self._playback_started.clear()
             while True:
@@ -514,26 +543,29 @@ class TtsOutput:
                     proc.kill()
                 except OSError:
                     pass
-        self._cancel_request()
+        self._cancel_request(keep_next=keep_next)
 
-    def _cancel_request(self) -> None:
+    def _cancel_request(self, *, keep_next: bool = False) -> None:
         with self._request_lock:
-            if self._request is not None:
-                self._request.get_loop().call_soon_threadsafe(self._request.cancel)
+            for task, draft in self._requests.items():
+                if not keep_next or draft is None:
+                    task.get_loop().call_soon_threadsafe(task.cancel)
 
-    def _run_request(self, send: Callable[[], Awaitable[_T]]) -> _T:
+    def _run_request(self, send: Callable[[], Awaitable[_T]], *, draft: int | None = None) -> _T:
         """Own the cancellable request on the TTS worker, including response reads."""
         async def run() -> _T:
+            task = asyncio.current_task()
             with self._request_lock:
-                if self._cancel.is_set():
+                cancelled = self._cancel.is_set() if draft is None else draft != self._generation
+                if cancelled:
                     raise TTSError("TTS 请求已取消")
-                self._request = asyncio.current_task()
+                self._requests[task] = draft
             try:
                 async with asyncio.timeout(max(1.0, self.cfg.timeout_s)):
                     return await send()
             finally:
                 with self._request_lock:
-                    self._request = None
+                    self._requests.pop(task)
 
         try:
             return asyncio.run(run())
@@ -577,6 +609,7 @@ class TtsOutput:
                 self._cancel.clear()
                 self._last_error = None
                 self.failure_stage = ""
+                self.playback = PlaybackProgress()
                 self.first_audio_seconds = self.audio_seconds = self.submitted_seconds = 0.0
                 self.tail_wait_ms = None
             started = time.monotonic()
@@ -616,16 +649,18 @@ class TtsOutput:
                 else:
                     self._play(wav_path)
             except Exception as exc:
-                if item.generation == self._generation:
-                    with self._condition:
-                        self._last_error = str(exc)
-                        # Prefetch can fail while the previous reply is still
-                        # playing. Publish an error only for the item we own.
-                        self.failure_stage = getattr(exc, "stage", "") or (
-                            "playback" if wav_path is not None else "synthesis"
-                        )
-                    self._log(self._ui(f"[tts] 失败：{exc}", f"[tts] Failed. {exc}"))
+                with self._condition:
+                    # Only the first failure of the current item owns its record.
+                    if item.generation != self._generation or self.failure_stage:
+                        continue
+                    self._last_error = str(exc)
+                    self.failure_stage = getattr(exc, "stage", "") or (
+                        "playback" if wav_path is not None else "synthesis"
+                    )
+                self._log(self._ui(f"[tts] 失败：{exc}", f"[tts] Failed. {exc}"))
             finally:
+                if self.playback.started is not None:
+                    self.playback.ended = time.monotonic()
                 self.playback_level = 0.0
                 for path, save in ((wav_path, keep), (tail_path, keep_tail)):
                     self._discard_temporary(path, save)
@@ -654,11 +689,13 @@ class TtsOutput:
         except Exception:
             if not remaining.done():
                 self._cancel.set()
-                self._cancel_request()
+                self._cancel_request(keep_next=True)
             if not remaining.cancel() and remaining.exception() is None:
                 self._discard_temporary(*remaining.result())
             raise
         ended = time.monotonic()
+        if self.playback.started is not None and not self._cancel.is_set() and not self._closed:
+            self.playback.first_ended = ended
         self.playback_level = 0.
         try:
             return remaining.result()
@@ -921,6 +958,7 @@ class TtsOutput:
         text: str,
         *,
         language: str | None = None,
+        draft: int | None = None,
     ) -> bytes:
         endpoint = self._endpoint("/tts", _DEFAULT_GPT_SOVITS_BASE)
         text_language = (language or self._text_language).strip().lower()
@@ -945,7 +983,7 @@ class TtsOutput:
             "repetition_penalty": max(0.1, float(self.cfg.repetition_penalty)),
         }
         try:
-            status, content_type, body = self._post_json(endpoint, payload)
+            status, content_type, body = self._post_json(endpoint, payload, draft=draft)
         except TTSError as exc:
             raise TTSError(
                 "GPT-SoVITS API 不可用；请先运行 GPTSoVITSAPI.bat。"
@@ -958,7 +996,7 @@ class TtsOutput:
         raise TTSError(self._http_error(status, body, prefix="GPT-SoVITS 返回的不是音频"))
 
     def _post_json(
-        self, url: str, payload: dict[str, object]
+        self, url: str, payload: dict[str, object], *, draft: int | None = None,
     ) -> tuple[int, str, bytes]:
         import aiohttp
 
@@ -995,7 +1033,7 @@ class TtsOutput:
                     return response.status, response.content_type, bytes(audio)
 
         try:
-            return self._run_request(post)
+            return self._run_request(post, draft=draft)
         except aiohttp.ClientError as exc:
             raise TTSError(f"TTS 请求失败：{exc}") from exc
 
@@ -1044,6 +1082,11 @@ class TtsOutput:
         with self._condition:
             if self._cancel.is_set():
                 return
+            if self.cfg.playback:
+                if self.playback.started is None:
+                    self.playback.started = time.monotonic()
+                elif self.playback.first_ended is not None:
+                    self.playback.tail_started = time.monotonic()
             self._playback_started.set()
             self._condition.notify_all()
 
