@@ -79,7 +79,7 @@ AI 正在准备主动搭话时，如果有人先开口，AI 会让对方先说�
 
 ## 修改代码时从哪里看
 
-[运行时](../aiplayer/runtime.py) 决定处理顺序。下面五个目录都在 `aiplayer/` 下。
+[运行时](../aiplayer/runtime.py) 的 `Player` 负责把输入交给各模块，再按顺序发送动作、声音和字幕。换房会重置交谈对象、播放记录和待确认的声纹问题。换 Avatar 会保留对话，丢弃旧模型的动作计划和回执。下面五个目录都在 `aiplayer/` 下。
 
 | 目录 | 主要职责 | 例子 |
 | --- | --- | --- |
@@ -92,11 +92,12 @@ AI 正在准备主动搭话时，如果有人先开口，AI 会让对方先说�
 日常启动和配置路径保持原样。自写脚本仍可从 `aiplayer.action` 导入 `Dispatcher`、`ActionPlan` 和解析函数，从 `aiplayer.brain` 导入 `Memory`。直接引用内部模块的脚本请使用新路径，例如将 `from aiplayer.tts import TtsOutput` 改为 `from aiplayer.speech.tts import TtsOutput`。
 
 - 漏掉轻声或断句不对，先看 [人声检测与分段](../aiplayer/speech/voice_activity.py)。检查转写和声纹匹配时看 [STT](../aiplayer/speech/stt.py)。
-- 判断谁先开口、哪些话是补充，见 [对话输入](../aiplayer/brain/conversation.py)。准备模型消息和可用工具，见 [对话上下文](../aiplayer/brain/dialogue.py)。
+- 判断谁先开口、对方说话时上一句播到了哪里、声纹提问能否继续确认，见 [对话记录](../aiplayer/brain/conversation.py) 的 `Conversation`。准备模型消息和可用工具，见 [对话上下文](../aiplayer/brain/dialogue.py)。
 - 排查“记住了但没想起来”时，先看 [记忆读取与筛选](../aiplayer/memory/recall.py)。本机用户指定修改哪条记忆、修改是否成功，见 [记忆编辑](../aiplayer/memory/edit.py)。自动整理经历时如何核对原话，见 [经历整理](../aiplayer/brain/reflection.py)。
 - 字幕、语音稿和控制行如何分开，见 [回复解析](../aiplayer/brain/reply.py)。双语稿件缺句时如何补写，见 [对话模块](../aiplayer/brain/dialogue.py) 的 `prepare_speech`。
 - 下一句何时能提前合成、何时让出声音，先看 [播放顺序](../aiplayer/speech/playback.py) 和 [语音输出](../aiplayer/speech/tts.py)。调整生成、动作、字幕和记忆写入的先后顺序，从 [运行时](../aiplayer/runtime.py) 的 `_process_turn` 开始。
-- 想改 AI 何时接着动、何时让出控制，看 [运行时](../aiplayer/runtime.py) 的 `_run_motion_turn`。想改 AI 做决定时能看到什么、如何处理写错的动作指令，看 [自主动作](../aiplayer/brain/motion.py)。
+- 想改自主动作何时开始、续接或给玩家指令让位，看 [动作调度](../aiplayer/brain/motion_schedule.py) 的 `MotionSchedule`。动作结束后是否继续听对方说话，由 [注意力管理](../aiplayer/brain/presence.py) 的 `Presence` 决定。
+- 想查模型为什么选了这个动作，从 `Player._run_motion_turn` 跟到 [自主动作](../aiplayer/brain/motion.py) 的 `decide_motion`。同一文件的 `MotionHistory` 区分玩家要求的动作与自主动作。回执说明控制器接收了哪些指令，实际姿势还要看游戏反馈。
 - 动作指令的格式和取值范围见 [动作计划](../aiplayer/motion/plan.py)。[关节轨迹](../aiplayer/motion/trajectory.py) 用同一套时间判断处理动作、保持和收势。[动作控制器](../aiplayer/motion/controller.py) 每帧先计算站姿、动作续接和接触目标，最后统一发送关节参数。两段动作在帧间交接时，中间姿势只参与计算。
 - 走路、转向和收步见 [移动与视角输入](../aiplayer/motion/locomotion.py)。手势定时复位见 [Avatar 预设](../aiplayer/motion/pose_presets.py)。检查 AI 怎样区分已发参数、游戏回读和姿势估计，见 [身体反馈](../aiplayer/motion/body_feedback.py)。
 - 在源码仓库中修改动作时，可以先运行 `python -m pytest -q tests/test_trajectory.py tests/test_action_lifecycle.py`。联调对话和动作时再看 `tests/test_sessions.py`。使用双开压缩包时，运行 `python tests/smoke.py` 即可离线检查基本流程，无需启动游戏。

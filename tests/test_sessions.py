@@ -330,7 +330,7 @@ class LiveSession(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(task, .4)
         prompt, = p.llm.prompts
         self.assertEqual(prompt[-1]["content"], "甲：我想出门。\n甲：去湖边看看。\n环境音频：要下雨了。")
-        self.assertIsNone(p._last_partner)
+        self.assertIsNone(p.conversation.last_partner)
         self.assertEqual(self.display, ["那就带伞。"])
         self.assertTrue(p.inputs.empty())
 
@@ -610,7 +610,7 @@ class LiveSession(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(task, 2)
         self.assertIsNone(p.presence.focus)
         self.assertIsNone(p.presence.speech_review)
-        self.assertIsNone(p._last_partner)
+        self.assertIsNone(p.conversation.last_partner)
 
     async def test_pending_followup_cannot_hold_the_first_voice_past_its_budget(self):
         for declared in (True, False):
@@ -1330,7 +1330,7 @@ class LiveSession(unittest.IsolatedAsyncioTestCase):
         marks = p.latency._recent[-1]["marks_s"]
         self.assertIn("caption_send_failed", marks)
         self.assertNotIn("first_visible", marks)
-        self.assertIsNone(p._last_spoke_at)
+        self.assertIsNone(p.conversation.last_spoke_at)
         self.assertNotIn("没有发出", str(p.memory.render()))
 
     async def test_background_failure_is_reported_before_shutdown(self):

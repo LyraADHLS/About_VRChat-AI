@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+from collections import deque
 from dataclasses import dataclass, replace
 from typing import Callable
 
@@ -9,8 +11,79 @@ from ..latency import TurnTrace
 from ..motion.plan import MAX_CONTROL_LINE_CHARS, ActionPlan, parse_body_decision, pose_path_problem
 from ..motion.profile import Avatar
 from .llm import ChatClient
-from .motion_request import preserve_turn_units
+from .motion_request import MOTION_CHANNELS, preserve_turn_units
 from .prompt import POSE_PATH_SYNTAX, motion_control_instructions
+
+
+class MotionHistory:
+    """Receipts for the current avatar. An accepted instruction is not a measured pose."""
+
+    def __init__(self) -> None:
+        self._recent: deque[tuple[bool, str]] = deque(maxlen=5)
+        self._last_request: tuple[float, str] | None = None
+
+    def record(self, trace: TurnTrace) -> None:
+        directions = MOTION_CHANNELS | {"idle", "head"}
+        sent = [
+            detail for receipt in trace.actions for detail in receipt["details"]
+            if detail.partition("=")[0] in directions
+        ]
+        # A solved reach reports its prediction separately. Record the channels
+        # that actually ran without treating the predicted position as feedback.
+        described = {detail.partition("=")[0] for detail in sent}
+        if "head" in described:
+            described.add("view")
+        dispatched = {channel for receipt in trace.actions for channel in receipt["dispatched"]
+                      if channel in directions}
+        sent.extend(sorted(dispatched - described))
+        blocked = [
+            f"{channel}={reason}" for receipt in trace.actions
+            for channel, reason in receipt["blocked"].items() if channel in directions
+        ]
+        if not sent and not blocked and "motion_request" not in trace.marks:
+            return
+        source = " ".join(trace.user_text.split())[:65] if trace.user_text else "自主活动"
+        if trace.user_text:
+            # Only player turns may replace this receipt. The body loop may
+            # have dispatched different movements before the next question.
+            channels = sorted({target for action in trace.actions
+                               for target in action.get("targets", action["dispatched"])
+                               if target in MOTION_CHANNELS})
+            summary = "已派发 " + "、".join(channels) if channels else "没有派发动作"
+            if "requested_motion_partial" in trace.marks:
+                summary += "，只派发了请求的一部分"
+            if channels and "requested_motion_not_sent" in trace.marks:
+                summary += "，没有派发玩家要求部位的动作"
+            if blocked:
+                summary += "，有指令被拦截"
+            self._last_request = (
+                time.monotonic(), f"上次对话动作记录（第 {trace.turn_id} 轮）：{summary}。按记录回答，动作效果以现场反馈为准。"
+            )
+        if any(detail.startswith(("motion_path=", "view_path=")) for detail in sent):
+            result = "控制器已接收 " + "、".join(sent) + "。序列按步骤执行，进度见当前身体状态。"
+        else:
+            result = "已派发 " + "、".join(sent) if sent else "没有身体指令被派发"
+        if blocked:
+            result += "。被拦截 " + "、".join(blocked)
+        self._recent.append((not trace.user_text, f"第 {trace.turn_id} 轮（{source}）：{result}"))
+
+    def last_request(self, now: float) -> str:
+        if self._last_request and now - self._last_request[0] < 45:
+            return self._last_request[1]
+        return ""
+
+    def for_dialogue(self) -> str:
+        if not self._recent:
+            return ""
+        # Show player requests plus the latest activity, not every idle motion.
+        recent = [result for autonomous, result in self._recent if not autonomous]
+        if self._recent[-1][0]:
+            recent.append(self._recent[-1][1])
+        return "\n近期身体指令记录（从早到晚，以已派发字段为准）：\n" + "\n".join(recent)
+
+    def for_planning(self) -> str:
+        recent = [result for autonomous, result in self._recent if autonomous]
+        return "近期已经安排过的动作，供你避免重复：\n" + "\n".join(recent[-2:]) if recent else ""
 
 
 def motion_messages(

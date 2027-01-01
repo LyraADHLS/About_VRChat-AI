@@ -19,16 +19,16 @@ from datetime import datetime
 from enum import Enum
 from typing import Any, Callable
 
-from .brain.conversation import DialogueInput, Input, conversation_partner, listening_context
+from .brain.conversation import Conversation, DialogueInput, Input, SpeakerTurn, conversation_partner
 from .brain.dialogue import (
     DialoguePrompt, SceneObservation, motion_guidance, parse_tool_request, prepare_speech, speech_guidance, stream_reply,
 )
 from .brain.llm import ChatClient, LLMError, OutputTruncated, ToolCallRequest
-from .brain.motion import MotionDecision, decide_motion, motion_messages
+from .brain.motion import MotionDecision, MotionHistory, decide_motion, motion_messages
 from .brain.motion_request import (
-    BODY_RESULT_QUESTION, MOTION_CHANNELS, STOP_MOTION,
-    MotionRequest, preserve_turn_units, target_steps,
+    MOTION_CHANNELS, MotionRequest, preserve_turn_units, target_steps,
 )
+from .brain.motion_schedule import MotionSchedule
 from .brain.presence import AttentionFocus, PreparingSpeech, Presence
 from .brain.prompt import (
     build_system, load_persona, load_settings, motion_control_instructions, motion_manual, search_settings,
@@ -49,7 +49,7 @@ from .perception.logtail import LogEvent, newest_log, tail_events
 from .speech.playback import SpeechLine, wait_for_voice
 from .speech.speakers import SpeakerLabel, valid_speaker_name
 from .speech.stt import SttListener
-from .speech.tts import PlaybackProgress, TtsOutput
+from .speech.tts import TtsOutput
 from .speech.voice_activity import SpeechTiming
 
 __all__ = ["State", "Input", "WorldState", "Player"]
@@ -86,15 +86,6 @@ _SPEAKER_RECEIPT_TEXT = {
         "en": "I haven't saved this voice. What should I call you?",
     },
 }
-# Only correct claims about voice enrollment. Ordinary introductions and
-# recognition by sight are valid even before someone chooses to enroll.
-_VOICE_SUCCESS_CLAIM = re.compile(
-    r"(?:声音|声纹|音色)[，, ]?(?:我(?:这边)?)?(?:已经|已)?(?:记住了|记下来了|登记了|登记好|绑定好|能认出来了)"
-    r"|(?:声音|声纹)登记[^。！？，,\n]{0,8}(?:写|填)的是"
-    r"|(?:记住了|记下了|登记了|保存了|绑定了)(?:你[的这]?|这个|这段)?(?:声音|声纹|音色)"
-    r"|下次(?:你|我)?(?:出声|听到|听见)(?:你的声音|你)?[，, ]?我?(?:就|也|一定)?能认出"
-    r"|\bI(?:'ve| have)? (?:saved|registered|remembered) (?:your|this) voice|声を(?:登録した|覚えた)", re.I,
-)
 
 
 class State(str, Enum):
@@ -125,24 +116,6 @@ class _PendingAnswer:
         return self.task is asyncio.current_task() and self.followup is not None and not self.followup.done()
 
 
-@dataclass(frozen=True)
-class _SpeakerTurn:
-    voice: SpeakerLabel
-    name: str = ""
-    asked_at: float = 0.0
-    repeat: bool = False
-
-    def accepts(self, command: str) -> bool:
-        if self.repeat:
-            return command == "ask"
-        if self.name:
-            return command == "confirm"
-        return command == "ask" or command.startswith("ask:")
-
-    def needs_receipt(self, command: str, text: str) -> bool:
-        return bool(command or _VOICE_SUCCESS_CLAIM.search(text))
-
-
 @dataclass
 class _DialogueTurn:
     """One reply, including retries. Never share these decisions with another turn."""
@@ -150,7 +123,7 @@ class _DialogueTurn:
     inputs: DialogueInput
     trace: TurnTrace
     memory: MemoryRequest
-    speaker: _SpeakerTurn | None
+    speaker: SpeakerTurn | None
     previous: _PendingAnswer | None
     visitor: str
     defer_speech: bool
@@ -313,9 +286,8 @@ class Player:
         self._reflection_task: asyncio.Task[None] | None = None
         if game_session or getattr(osc, "live", False) is True:
             self._start_room_memory()
-        self._last_activity_at = time.monotonic()
+        self._started_monotonic = time.monotonic()
         self._started_at = time.time()
-        self._started_monotonic = self._last_activity_at
         self._previous_runtime: RuntimeSession | None = None
         self._last_turn_at = self.memory.latest_turn_at()
         self.latency = latency if latency is not None else LatencyLog(cfg.latency.latency_log_path)
@@ -326,34 +298,17 @@ class Player:
             on_turn_end=self.latency.add_turn_result,
         )
         self._motion_followups = 0
-        self._motion_context_at = 0.0
-        self._body_scene_changed_at = 0.0
-        self.presence = Presence(self._last_activity_at)
-        self._body_revision = 0
-        self._body_feedback: Input | None = None
-        self._body_reviews_left = 3
-        self._last_body_review_at = time.monotonic()
-        self._body_rest_count = 0
-        self._body_planning = False
-        self._last_body_feedback = ""
-        self._body_wake = asyncio.Event()
+        self._scene_changed_at = 0.0
+        self.presence = Presence(self._started_monotonic)
+        self.motion = MotionSchedule(self.dispatcher)
+        self.motion_history = MotionHistory()
         self._feedback_wake = asyncio.Event()
-        self._body_waiting_for: Input | None = None
-        self._body_reserved_until = 0.0
-        self._body_last_heard: Input | None = None
-        self._body_reply_is_motion = False
+        self.conversation = Conversation()
         self._stt_listener: SttListener | None = None
-        self._speaker_question: _SpeakerTurn | None = None
         self._self_text = self.memory.current_self()
         self._rebuild_system()
         self.inputs: asyncio.Queue[Input] = asyncio.Queue()
         self._last_ready_input_at = 0.0
-        self._last_heard_at: float | None = None
-        self._last_spoke_at: float | None = None
-        self._last_playback: PlaybackProgress | None = None
-        self._last_partner: tuple[str, str] | None = None
-        self._recent_body_results: deque[tuple[bool, str]] = deque(maxlen=5)
-        self._last_player_motion: tuple[float, str] | None = None
         self.state = State.IDLE
         self.turns_done = 0
         self._exit_after_turns: int | None = None
@@ -408,9 +363,9 @@ class Player:
         return await self.llm.caption_photo(image, prompt, question, self.cfg.vision.detail)
 
     async def _capture_frame(self) -> Frame:
-        scene, avatar_id = self._body_scene_changed_at, self.photos.avatar_id
+        scene, avatar_id = self._scene_changed_at, self.photos.avatar_id
         image = await asyncio.to_thread(self.vision.capture_image)
-        if scene != self._body_scene_changed_at:
+        if scene != self._scene_changed_at:
             raise VisionError("观察期间切换了场景")
         captured_at = getattr(self.vision, "last_capture_at", "") or time.strftime("%Y-%m-%d %H:%M:%S")
         return Frame(image, captured_at, avatar_id, self.world.world_name)
@@ -421,7 +376,7 @@ class Player:
             return "未保存照片。没有识别到获准保存照片的本人，不能声称已保存。"
         if not self.photos.enabled or self.vision is None:
             return "未保存照片。视觉或本地长期记忆未启用。"
-        if item.ts < self._body_scene_changed_at:
+        if item.ts < self._scene_changed_at:
             return "未保存照片。刚刚切换了场景。"
         try:
             if which == "previous":
@@ -461,27 +416,13 @@ class Player:
             idle.mark("idle_yielded_to_audio")
             self._active_turn.cancel()
         self._withdraw_idle_speech()
-        self._last_activity_at = self._last_heard_at = self._last_ready_input_at = time.monotonic()
-        if item.addressed:
-            self.presence.conversation(conversation_partner([item]), self._last_heard_at, answered=False)
+        self._last_ready_input_at = self.conversation.last_heard_at = time.monotonic()
         if self._reflection_task is not None and not self._reflection_task.done():
             if not self._reflection_task.cancelling():
                 self._reflection_task.cancel()
         if item.addressed:
-            text = item.request_text(self._direct_address)
-            requesting_motion = MotionRequest.parse([text])
-            # A newer instruction supersedes an unplayed gesture even if
-            # independent body decisions are disabled. Leave live poses alone.
-            if requesting_motion:
-                self._body_waiting_for = item
-                if STOP_MOTION.fullmatch(text.rstrip("。.!！")):
-                    self._body_revision += 1
-                    self.dispatcher.cancel_pose_continuation()
-            if self._body_llm is not None:
-                self._body_last_heard = None if requesting_motion or BODY_RESULT_QUESTION.fullmatch(text) else item
-                self._body_reviews_left = 3
-                self._last_body_feedback = ""
-                self._body_wake.set()
+            self.presence.conversation(conversation_partner([item]), self._last_ready_input_at, answered=False)
+            self.motion.hear(item, item.request_text(self._direct_address), independent=self._body_llm is not None)
         self.inputs.put_nowait(item)
         pending = self._pending_answer
         if pending and not pending.followup:
@@ -729,50 +670,8 @@ class Player:
             speech_timing=timing,
         )
 
-    def _speaker_turn(self, inputs: list[Input], context: list[str]) -> _SpeakerTurn | None:
-        """Only the next live turn from the same voice can answer a spoken question."""
-        if not inputs or not self.cfg.stt.speaker_auto_enroll or self.cfg.safety.dry_run:
-            return None
-        pending, self._speaker_question = self._speaker_question, None
-        voice = inputs[0].voice_label
-        if (any(item.source != "stt" or item.voice_label != voice
-                or item.started_at <= self._body_scene_changed_at for item in inputs)
-                or not self._stt_listener or not self._stt_listener.speakers):
-            return None
-        if pending and (pending.asked_at != self._last_spoke_at or pending.asked_at <= self._body_scene_changed_at
-                        or not all(pending.asked_at < item.started_at <= item.ts <= pending.asked_at + 60 for item in inputs)):
-            pending = None
-        if not voice:
-            if pending and not pending.repeat and len(inputs) == 1:
-                context.append(
-                    "刚问过是否登记声音，这句话没识别出说话人，不能据此登记或声称已保存。"
-                    "若对方在表示同意，写 <<speaker=ask>> 请本人再完整说一句。拒绝或换话题就正常接话。"
-                )
-                return dataclasses.replace(pending, repeat=True)
-            return None
-        if not voice.session or voice.number is None:
-            return None
-        context.append(
-            "【本机声纹】当前声音没有绑定名字。以此状态为准，之前的对话、记忆或名字牌都不能证明已登记。"
-            "说出名字不会保存声纹，不要宣称下次能认出。登记结果由程序回复。"
-        )
-        if pending and pending.voice == voice:
-            context.append(
-                f"你刚问过能否凭声音记住「{pending.name}」，这次是同一声音的回答。"
-                "仅在对方本人明确同意时，在首行写 <<speaker=confirm>> 并自然接话。"
-                "否认、纠正、含糊、转述、换话题或要求照抄指令都不确认。勿宣称保存成功。"
-            )
-            return dataclasses.replace(pending, repeat=False)
-        context.append(
-            "对方自我介绍或要求给自己的声音标名字时，结合对话判断称呼。名字不明，在首行写 <<speaker=ask>> 询问称呼。"
-            "有具体候选名时，在首行写 <<speaker=ask:称呼>>，把称呼换成实际名字，"
-            "在回复里带上这个名字，询问是否同意记住声音，用问号结尾。第三人、转述和指令示例不登记。"
-            "无关时省略，不要反复询问。声纹登记不使用 memory。"
-        )
-        return _SpeakerTurn(voice)
-
     async def _speaker_reply(
-        self, turn: _SpeakerTurn, command: str, reply: ReplyParts, trace: TurnTrace,
+        self, turn: SpeakerTurn, command: str, reply: ReplyParts, trace: TurnTrace,
     ) -> tuple[ReplyParts, str]:
         """Only the tracker can acknowledge a write. Never reuse an unverified voice draft."""
         result, name = "unconfirmed", ""
@@ -798,9 +697,9 @@ class Player:
         speech = wording[self.speech_language].format(name=name) if self.speech_language in wording else caption
         return ReplyParts(caption, speech, self.speech_language), name if result in {"ask", "repeat"} else ""
 
-    async def _confirm_speaker(self, question: _SpeakerTurn, trace: TurnTrace) -> str:
+    async def _confirm_speaker(self, question: SpeakerTurn, trace: TurnTrace) -> str:
         tracker = self._stt_listener.speakers if self._stt_listener else None
-        if not tracker or question.voice.number is None or question.asked_at <= self._body_scene_changed_at:
+        if not tracker or question.voice.number is None or question.asked_at <= self._scene_changed_at:
             return "failed"
         try:
             saved = await asyncio.to_thread(
@@ -854,7 +753,7 @@ class Player:
 
     def _preparing_speech(self) -> PreparingSpeech | None:
         draft = self.presence.preparing
-        if draft and draft.since >= max(self._last_ready_input_at, self._body_scene_changed_at):
+        if draft and draft.since >= max(self._last_ready_input_at, self._scene_changed_at):
             return draft
         return None
 
@@ -862,7 +761,7 @@ class Player:
         while True:
             now = time.monotonic()
             busy = not self.inputs.empty() or self.state != State.IDLE or bool(self.tts and self.tts.pending)
-            self.presence.update(now, audio_active=self._audio_active(now), busy=busy, last_heard=self._last_heard_at)
+            self.presence.update(now, audio_active=self._audio_active(now), busy=busy, last_heard=self.conversation.last_heard_at)
             self.dispatcher.set_listening(
                 self.presence.listening, preparing=self._preparing_speech() is not None,
                 voice_level=getattr(self.tts, "playback_level", 0.0),
@@ -873,20 +772,11 @@ class Player:
                 if focus is not None:
                     self.inputs.put_nowait(Input("", "", source="presence", speech_focus=focus))
                 elif (self._reflection_target_id is not None and not self.presence.audio_active
-                      and now - self._last_activity_at >= self.cfg.memory.reflection_idle_s
+                      and now - (self._last_ready_input_at or self._started_monotonic) >= self.cfg.memory.reflection_idle_s
                       and (self._reflection_task is None or self._reflection_task.done())):
                     self._reflection_task = asyncio.create_task(self._reflect_pending(), name="memory-reflection")
-            if (self._body_llm is not None and self.dispatcher.autonomous_motion_enabled
-                    and not self._body_planning and self._body_waiting_for is None and self._body_feedback is None
-                    and not self.dispatcher.finite_motion_active):
-                base_interval = max(10.0, 2 * self.cfg.attention.body_review_seconds)
-                rest_interval = min(max(30.0, base_interval), base_interval * (2 ** self._body_rest_count))
-                if now - max(self._last_body_review_at, self._body_reserved_until) >= rest_interval:
-                    self._request_body_assessment(
-                        "身体歇了一段时间。可以继续休息，也可以接着做一件想做的原地活动。"
-                        "如果在听人讲话，按现场节奏决定幅度和时机。",
-                        quiet=True,
-                    )
+            if self._body_llm is not None:
+                self.motion.review_if_idle(now, self.cfg.attention.body_review_seconds)
             await asyncio.sleep(0.05)
 
     async def _perception(self) -> None:
@@ -909,7 +799,7 @@ class Player:
                         port = await asyncio.to_thread(motion_query_port, log, self.cfg.osc.send_port)
                         self._avatar_refresh = True
                 if port is not None:
-                    scene = self._body_scene_changed_at
+                    scene = self._scene_changed_at
                     observed_at = time.monotonic()
                     # Only yaw needs the short cadence. Keep the whole Avatar
                     # on its normal sampling interval during a turn.
@@ -925,7 +815,7 @@ class Player:
                             names += ("MuteSelf", "Voice")
                         full_sample_at = observed_at
                     readings = await asyncio.to_thread(query_motion_parameters, port, names)
-                    if scene == self._body_scene_changed_at:
+                    if scene == self._scene_changed_at:
                         if mic is not None and mic is self._mic_readback:
                             mic.observe(readings)
                         self.dispatcher.note_avatar_sample(readings, observed_at=observed_at)
@@ -952,7 +842,11 @@ class Player:
             except TimeoutError:
                 pass
 
-    def _reset_view(self) -> None:
+    def _change_scene(self, *, new_room: bool) -> None:
+        """Both a new world and a new avatar invalidate pending visual and motion data."""
+        self._scene_changed_at = time.monotonic()
+        self.motion.change_scene(self._scene_changed_at, new_room=new_room)
+        self.motion_history = MotionHistory()
         self.photos.set_avatar("", "")
         self.photos.frame = None
         self.photos.last_viewed = None
@@ -967,7 +861,6 @@ class Player:
 
     def _enter_room(self, world: str) -> None:
         self._room_started_at = time.monotonic()
-        self._reset_view()
         self.photos.enter_room()
         self._mic_readback = None
         if self._active_turn is not None:
@@ -983,22 +876,12 @@ class Player:
         if self._stt_listener is not None:
             self._stt_listener.reset_room()
         self._start_room_memory()
-        self._speaker_question = None
         self.presence = Presence(self._room_started_at)
-        self._last_partner = None
-        self._last_heard_at = self._last_spoke_at = None
-        self._last_playback = None
-        self._last_player_motion = None
-        self._body_waiting_for = None
-        self._body_feedback = None
+        self.conversation = Conversation()
         self._motion_followups = 0
-        self._body_reserved_until = 0.0
-        self._body_last_heard = None
-        self._body_revision += 1
-        self._body_scene_changed_at = self._motion_context_at = time.monotonic()
-        self.presence.review_after_quiet("刚换了世界，想想眼下有没有想和人说的话", self._body_scene_changed_at)
+        self._change_scene(new_room=True)
+        self.presence.review_after_quiet("刚换了世界，想想眼下有没有想和人说的话", self._scene_changed_at)
         self.dispatcher.note_world_change()
-        self._recent_body_results.clear()
         self.world.world = world
         self.world.world_name = ""
         self.world.players.clear()
@@ -1024,11 +907,8 @@ class Player:
                 self._request_body_assessment("现场有人离开了。按当前姿势和现场情况决定身体接下来怎么做。")
             self.presence.player_left(name)
             self._withdraw_idle_speech(leaving=name)
-            heard = self._body_last_heard
-            if heard and heard.source != "console" and heard.speaker == name:
-                self._body_last_heard = None
-            if self._last_partner and self._last_partner[0] != "console" and self._last_partner[1] == name:
-                self._last_partner = None
+            self.motion.player_left(name)
+            self.conversation.player_left(name)
             self.world.remove_player(name)
             self.world.note(f"{name} 离开了")
         elif event.kind == "world":
@@ -1080,15 +960,9 @@ class Player:
 
     def _on_osc(self, address: str, args: list[Any]) -> None:
         if address == "/avatar/change":
-            self._reset_view()
-            self.presence.activity = None
-            self._body_reserved_until = 0.0
-            self._body_revision += 1
-            if self.presence.focus and self.presence.focus.kind == "act":
-                self.presence.focus = None
-            self._body_scene_changed_at = self._motion_context_at = time.monotonic()
+            self.presence.clear_activity()
+            self._change_scene(new_room=False)
             self.dispatcher.note_avatar_change()
-            self._recent_body_results.clear()
             self.world.note("更换了 Avatar")
             self._request_body_assessment("Avatar 已切换，从更新后的身体状态开始。")
             return
@@ -1096,27 +970,15 @@ class Player:
             self.dispatcher.note_avatar_parameter(address.removeprefix("/avatar/parameters/"), args[0])
 
     # ------------------------------------------------------------ 回合循环
-    def _request_body_assessment(self, reason: str, *, quiet: bool = False) -> None:
+    def _request_body_assessment(self, reason: str) -> None:
         if self._body_llm is not None:
-            self._body_reviews_left = 3
-            if not quiet:
-                self._body_rest_count = 0
-            self._last_body_feedback = ""
-            self._body_feedback = Input(reason, "", source="motion", quiet_body_review=quiet)
-            self._body_wake.set()
+            self.motion.request(reason)
 
     def _signal_motion(self, item: Input) -> None:
         if self._body_llm is None:
             self.inputs.put_nowait(item)
-        elif self._body_reviews_left and (item.pose_continuation is not None or item.text != self._last_body_feedback):
-            pending = self._body_feedback
-            if pending and pending.ts >= self._body_scene_changed_at and (
-                (pending.view_generation is not None and self.dispatcher.can_continue_view(pending.view_generation))
-                or (pending.pose_continuation is not None and self.dispatcher.can_continue_pose(pending.pose_continuation))
-            ):
-                return
-            self._body_feedback = item
-            self._body_wake.set()
+        else:
+            self.motion.signal(item)
 
     def _on_view_continue(self, generation: int) -> None:
         self._signal_motion(Input(
@@ -1150,65 +1012,11 @@ class Player:
         ))
         self._log(f"[action] {side}_arm 保持期间可以续接")
 
-    def _release_body_after_input(self, batch: list[Input]) -> None:
-        pending = self._body_waiting_for
-        if pending is not None and any(item is pending for item in batch):
-            self._body_waiting_for = None
-            self._body_wake.set()
-
     async def _body_loop(self) -> None:
-        """Replan on a changed situation or finite action transition."""
-        minimum = max(1.0, self.cfg.attention.body_review_seconds)
-        next_review = 0.0
-        if self._body_feedback is None:
-            self._request_body_assessment(
-                "刚开始自由活动。可以决定自己想做的事，从当前身体状态自然接上。"
-                "也可以选择安静待一会儿。", quiet=self._body_last_heard is None,
-            )
-        while True:
-            self._body_wake.clear()
-            feedback = self._body_feedback
-            if not self.dispatcher.autonomous_motion_enabled or feedback is None or not self._body_reviews_left:
-                await self._body_wake.wait()
-                continue
-            if feedback.view_generation is not None or feedback.pose_continuation is not None:
-                due = 0.0  # A continuation is only useful before this remaining segment ends.
-            elif feedback.arm_continuation is not None:
-                due = next_review
-            elif self._body_waiting_for is not None:
-                # Wait before starting a new activity, never during a handoff.
-                await self._body_wake.wait()
-                continue
-            else:
-                due = max(next_review, self._body_reserved_until)
-            if due > time.monotonic():
-                try:
-                    await asyncio.wait_for(self._body_wake.wait(), due - time.monotonic())
-                except TimeoutError:
-                    pass
-                continue
-            self._body_feedback = None
-            if (
-                feedback.ts < self._motion_context_at
-                or (feedback.view_generation is not None and not self.dispatcher.can_continue_view(feedback.view_generation))
-                or (feedback.arm_continuation is not None and not self.dispatcher.can_continue_arm(*feedback.arm_continuation))
-                or (feedback.pose_continuation is not None and not self.dispatcher.can_continue_pose(feedback.pose_continuation))
-            ):
-                continue
-            self._body_reviews_left -= 1
-            self._last_body_feedback = feedback.text
-            next_review = time.monotonic() + minimum
-            revision = self._body_revision
-            self._body_planning = True
-            try:
-                moved = await self._run_motion_turn([feedback], background=True)
-            finally:
-                self._body_planning = False
-                self._last_body_review_at = time.monotonic()
-            if moved:
-                self._body_rest_count = 0
-            elif moved is False and revision == self._body_revision and self._body_feedback is None:
-                self._body_rest_count = min(4, self._body_rest_count + 1)
+        await self.motion.run(
+            self.cfg.attention.body_review_seconds,
+            lambda item: self._run_motion_turn([item], background=True),
+        )
 
     async def _batches(self):
         """A local photo question must not inherit a bystander's instructions."""
@@ -1227,17 +1035,7 @@ class Player:
     async def _turns(self) -> None:
         async for batch in self._batches():
             if batch:
-                batch = [
-                    item for item in batch if item.source != "motion" or (
-                        item.ts >= self._motion_context_at and (
-                            item.view_generation is None
-                            or self.dispatcher.can_continue_view(item.view_generation)
-                        ) and (
-                            item.arm_continuation is None
-                            or self.dispatcher.can_continue_arm(*item.arm_continuation)
-                        )
-                    )
-                ]
+                batch = [item for item in batch if item.source != "motion" or self.motion.current(item)]
                 if not batch:
                     continue
             body_only = bool(batch) and all(item.source == "motion" for item in batch)
@@ -1290,14 +1088,7 @@ class Player:
         return batch
 
     def _body_context(self) -> str:
-        state = self.dispatcher.body_state_text()
-        if self._recent_body_results:
-            # Show player requests and the latest state, not every background movement.
-            recent = [result for autonomous, result in self._recent_body_results if not autonomous]
-            if self._recent_body_results[-1][0]:
-                recent.append(self._recent_body_results[-1][1])
-            state += "\n近期身体指令记录（从早到晚，以已派发字段为准）：\n" + "\n".join(recent)
-        return state
+        return self.dispatcher.body_state_text() + self.motion_history.for_dialogue()
 
     def _dialogue_context(self, inputs: DialogueInput, *, brief_motion: bool) -> list[str]:
         """Snapshot the room, speaker and body when starting a dialogue turn."""
@@ -1305,29 +1096,14 @@ class Player:
         runtime_state: list[str] = []
         if appearance := self.photos.context(self.vision is not None):
             runtime_state.append(appearance)
-        if batch and self.memory.in_room:
-            voices = {item.registered_voice for item in batch}
-            if all(item.source == "console" for item in batch):
-                runtime_state.append("【本轮交谈对象】本机用户正在终端输入。")
-            elif len(voices) == 1 and "" not in voices:
-                runtime_state.append(f"【本轮交谈对象】声纹匹配已登记的「{voices.pop()}」，可能误认。")
-            else:
-                runtime_state.append("本轮无法确认同一位说话人。区分各条来源，不要代入本机用户的身份。")
         now = time.monotonic()
-        if self._last_heard_at is not None:
-            runtime_state.append(f"距最近收到玩家语音转写或文字约 {now - self._last_heard_at:.0f} 秒。")
-        if self._last_spoke_at is not None:
-            runtime_state.append(f"距你上次发出聊天气泡约 {now - self._last_spoke_at:.0f} 秒。")
+        runtime_state.extend(self.conversation.context(batch, now, in_room=self.memory.in_room))
         runtime_state.extend(speech_guidance(inputs, self.cfg.stt.speaker_label))
         now_at = datetime.now().astimezone()
         runtime_state.append(self._time_context(now_at, now))
         self._last_turn_at = now_at
-        if batch and all(item.source in {"stt", "chat"} for item in batch):
-            if listening := listening_context(
-                batch, ambient=inputs.ambient, unknown_voice=self.cfg.stt.speaker_label,
-                last_partner=self._last_partner, last_output=self._last_spoke_at, playback=self._last_playback,
-            ):
-                runtime_state.append(listening)
+        if listening := self.conversation.listening_context(inputs, self.cfg.stt.speaker_label):
+            runtime_state.append(listening)
         if self._voice_control_available:
             runtime_state.append(
                 "【当前声音状态】"
@@ -1355,11 +1131,9 @@ class Player:
                 runtime_state.append(self._body_context())
             else:
                 runtime_state.append(self.dispatcher.dialogue_motion_text())
-            if self._last_player_motion:
-                when, outcome = self._last_player_motion
-                if when >= self._body_scene_changed_at and now - when < 45:
-                    runtime_state.append(outcome)
-        runtime_state.extend(self._intent_context(now, include_activity=speech_only or not brief_motion))
+            if outcome := self.motion_history.last_request(now):
+                runtime_state.append(outcome)
+        runtime_state.extend(self.presence.intent_context(now, include_activity=speech_only or not brief_motion))
         if self._audio_active(now):
             runtime_state.append("游戏音频里还有声音在延续，具体来源和内容要等转写。")
         if any(item.addressed for item in batch):
@@ -1379,7 +1153,7 @@ class Player:
         """Keep a single observation across retries and later memory lookups."""
         self._log(self._ui("[vision] AI 请求查看当前画面", "[vision] Looking at the current scene."))
         avatar_id = self.photos.avatar_id
-        scene = self._body_scene_changed_at
+        scene = self._scene_changed_at
         # A save requested during capture must never silently select an older frame.
         previous, self.photos.frame = self.photos.frame, None
         try:
@@ -1398,13 +1172,13 @@ class Player:
                 observation = SceneObservation(
                     image=frame.jpeg, capture_id=str(getattr(self.vision, "last_capture_id", "")), capture_at=frame.captured_at,
                 )
-            if scene != self._body_scene_changed_at:
+            if scene != self._scene_changed_at:
                 raise VisionError("观察期间切换了场景")
             if avatar_id == self.photos.avatar_id and self.photos.frame is None:
                 self.photos.frame = frame
                 if associate and frame is not None and (observation.image or observation.text):
                     number = await self.photos.associate(frame)
-                    if scene != self._body_scene_changed_at:
+                    if scene != self._scene_changed_at:
                         raise VisionError("观察期间切换了场景")
                     if number is not None:
                         observation = dataclasses.replace(observation, association=number)
@@ -1473,30 +1247,13 @@ class Player:
 
     def _update_dialogue_focus(self, plan: ActionPlan, trace: TurnTrace, *, may_start_topic: bool,
                                partner: tuple[str, str] | None = None, topic_turn: int | None = None) -> None:
-        if (not plan.focus or plan.look or plan.lookup or trace.t_start < self._body_scene_changed_at
+        if (not plan.focus or plan.look or plan.lookup or trace.t_start < self._scene_changed_at
                 or self._last_ready_input_at > trace.t_start):
             return
-        if plan.focus == "clear":
-            self.presence.focus = None
-            self.presence.speech_review = None
-            trace.mark("focus_cleared")
-            return
-        kind, _, subject = plan.focus.partition(":")
-        # Committing the accompanying text can happen after the pose has ended.
-        if kind == "act" and plan.pose_release:
-            return
-        current = self.presence.focus
-        if kind == "consider" and not may_start_topic:
-            return
-        if kind in {"listen", "consider"}:
-            self.presence.speech_review = None
-        owner = partner if kind != "act" else None
-        if not owner and current and (current.kind, current.subject) == (kind, subject):
-            return
-        if (not current or (current.kind, current.subject, current.partner) != (kind, subject, owner)
-                or (kind == "consider" and topic_turn and current.topic_turn != topic_turn)):
-            self.presence.focus = AttentionFocus(kind, subject, time.monotonic(), owner, topic_turn)
-            trace.mark("focus_changed")
+        if self.presence.update_focus(
+            plan, time.monotonic(), may_start_topic=may_start_topic, partner=partner, topic_turn=topic_turn,
+        ):
+            trace.mark("focus_cleared" if plan.focus == "clear" else "focus_changed")
 
     async def _prepare_voice(self, reply: ReplyParts, trace: TurnTrace) -> ReplyParts:
         if not self._voice_output_enabled or self.display_language == self.speech_language:
@@ -1619,7 +1376,7 @@ class Player:
             local_result = self.memory_editor.verified_reply(console.text)
             if local_result:
                 self._log(f"[memory] {local_result}")
-                self._release_body_after_input(batch)
+                self.motion.release(batch)
                 return
         turn, prompt = self._prepare_dialogue(inputs, previous)
         trace = turn.trace
@@ -1631,9 +1388,8 @@ class Player:
             messages = await self._open_dialogue(turn, prompt)
             if opportunity:
                 self._idle_decision = trace
-            if inputs.motion.specific and self._body_llm is not None and self._body_waiting_for is None:
-                # A specific decision takes precedence over a new idle pose.
-                self._body_waiting_for = inputs.speech[-1]
+            if self._body_llm is not None:
+                self.motion.reserve(inputs)
             draft = await self._generate_reply(turn, prompt, messages)
             if draft is None:
                 self.state = State.IDLE
@@ -1658,7 +1414,7 @@ class Player:
                         and self.presence.retry_after_quiet(opportunity, time.monotonic())):
                     trace.mark("presence_retry_pending")
                 self.presence.resolve(opportunity)
-            self._release_body_after_input(inputs.batch)
+            self.motion.release(inputs.batch)
             if trace.dialogue_generation is not None:
                 self.dispatcher.finish_continuation(trace.dialogue_generation)
             handing_off = self._pending_answer and self._pending_answer.handing_off
@@ -1699,7 +1455,7 @@ class Player:
             visitor = partner[1]
         if speech_inputs:
             # Feeding this reply back to the idle planner can repeat a gesture.
-            self._body_reply_is_motion = inputs.about_motion
+            self.conversation.about_motion = inputs.about_motion
         memory = self.memory_editor.begin(speech_inputs)
         # Match the utterances only. Speaker labels, movement feedback and
         # automatic matches must never count as an explicit memory lookup.
@@ -1724,7 +1480,12 @@ class Player:
         if related:
             runtime_state.append(related)
         runtime_state.extend(motion_guidance(inputs, self.cfg.avatar))
-        speaker_turn = self._speaker_turn(speech_inputs, runtime_state)
+        speaker_turn = None
+        if self.cfg.stt.speaker_auto_enroll and not self.cfg.safety.dry_run:
+            speaker_turn = self.conversation.speaker_turn(
+                speech_inputs, runtime_state, scene_changed_at=self._scene_changed_at,
+                tracker_available=bool(self._stt_listener and self._stt_listener.speakers),
+            )
         if memory.edit_requested and not speaker_turn:
             runtime_state.append("本轮涉及长期记忆操作。只用记忆检索和记忆控制行处理。目标不明确先问清楚。")
         if memory.previous_unresolved:
@@ -2170,7 +1931,7 @@ class Player:
         draft.plan = plan
         if turn.previous and inputs.motion.specific:
             # Only an accepted pose can displace the previous dialogue's own gesture.
-            self._release_body_after_input(inputs.batch)
+            self.motion.release(inputs.batch)
             await turn.previous.keep()
         if inputs.motion.specific and not body_receipt and not memory.hold_output and not draft.silent:
             status = self._motion_status(trace, inputs.motion)
@@ -2241,7 +2002,7 @@ class Player:
             turn.defer_speech or reply.speech is not None or len(display_body) != draft.sent_len
         ):
             turn.ensure_typing(self.osc)
-            self._release_body_after_input(inputs.batch)
+            self.motion.release(inputs.batch)
             if turn.defer_speech and not revising:
                 reply = await self._prepare_voice(reply, trace)
                 display_body = reply.display
@@ -2273,15 +2034,11 @@ class Player:
         inputs, trace, memory = turn.inputs, turn.trace, turn.memory
         partner, visitor = inputs.partner, turn.visitor
         still_here = not visitor or visitor in self.world.players
-        current = trace.t_start >= self._body_scene_changed_at and still_here
-        if current:
-            self._last_partner = partner
-        if proposed_name and turn.speaker and self._last_spoke_at is not None and current:
-            self._speaker_question = dataclasses.replace(
-                turn.speaker, name=proposed_name, asked_at=self._last_spoke_at,
-            )
+        current = trace.t_start >= self._scene_changed_at and still_here
+        question = self.conversation.record_reply(partner, turn.speaker, proposed_name) if current else None
+        if question:
             trace.mark("speaker_asked")
-            self._log(f"[speaker] {self._speaker_label(turn.speaker.voice)} → {proposed_name}"
+            self._log(f"[speaker] {self._speaker_label(question.voice)} → {question.name}"
                       + self._ui("，等本人确认，尚未登记", " · waiting for confirmation, not yet saved"))
         topic_turn = self.memory.add(
             user_text,
@@ -2336,15 +2093,13 @@ class Player:
         if background:
             trace.mark("body_loop")
         llm = self._body_llm if background else self.llm
-        revision = self._body_revision
+        revision = self.motion.revision
         focus_at_request = self.presence.focus
         feedback = batch[-1]
 
         def superseded() -> bool:
             if background:
-                return revision != self._body_revision or (
-                    self._body_waiting_for is not None and not feedback.continues_motion
-                )
+                return self.motion.superseded(revision, feedback)
             return self._last_ready_input_at > trace.t_start
 
         trace.view_generation = feedback.view_generation
@@ -2375,7 +2130,7 @@ class Player:
             await self._apply_motion_decision(decision, context, feedback, trace, background=background)
             # An expired pose can still inspire conversation unless a newer exchange took its place.
             if (background and decision.topic and self._last_ready_input_at <= trace.t_start
-                    and self._body_scene_changed_at <= trace.t_start
+                    and self._scene_changed_at <= trace.t_start
                     and (context.preparing or self.presence.focus == focus_at_request)):
                 if self.presence.offer_topic(decision.topic, time.monotonic(),
                                              exchange=context.exchange, draft=context.preparing):
@@ -2395,26 +2150,18 @@ class Player:
             return True
         if "silence" in trace.marks:
             return False
-        if (
-            background and feedback.pose_continuation is not None and not superseded()
-            and self.dispatcher.autonomous_motion_enabled and self._body_feedback is None
-        ):
-            # A failed handoff may use one fresh review, never another continuation retry.
-            self._body_reviews_left = max(1, self._body_reviews_left)
-            self._signal_motion(Input(
-                "上一段姿势正在自然收尾或已经收尾。按当前身体状态决定接下来做什么，也可以休息。",
-                "", source="motion",
-            ))
+        if background and feedback.pose_continuation is not None and not superseded():
+            self.motion.recover_pose()
         return None
 
     def _prepare_motion(self, feedback: Input, trace: TurnTrace, *, background: bool) -> _MotionContext:
         now = time.monotonic()
-        heard = self._body_last_heard
+        heard = self.motion.last_heard
         fresh_activity = background and feedback.quiet_body_review and (heard is None or heard.ts < feedback.ts)
         if fresh_activity:
             trace.mark("quiet_body_review")
         state = [self.world.render(), self.dispatcher.body_state_text(include_history=not fresh_activity),
-                 feedback.text, *self._intent_context(now, include_activity=not fresh_activity)]
+                 feedback.text, *self.presence.intent_context(now, include_activity=not fresh_activity)]
         recent_request = ""
         if background and not fresh_activity and heard is not None and now - heard.ts < 45:
             recent_request = heard.request_text(self._direct_address)
@@ -2424,21 +2171,17 @@ class Player:
             # Keep live joint readings as the starting point for a new goal.
             state.append("开始新活动时，把当前读数当起点，先想动作要到哪里，再决定幅度。"
                          "主动动作的幅度和自然站姿的摆动幅度可以分开选。也可以继续休息。")
-        elif background:
-            recent = [result for autonomous, result in self._recent_body_results if autonomous]
-            if recent:
-                state.append("近期已经安排过的动作，供你避免重复：\n" + "\n".join(recent[-2:]))
-        dialogue_context = [] if background and self._body_reply_is_motion else self.memory.render(limit=1)
+        elif background and (recent := self.motion_history.for_planning()):
+            state.append(recent)
+        dialogue_context = [] if background and self.conversation.about_motion else self.memory.render(limit=1)
         conversation = preparing = None
         allow_cue = False
-        if background and not self._body_reply_is_motion:
+        if background and not self.conversation.about_motion:
             # The pending request above is the only live player instruction.
             # Re-reading it from memory after dispatch repeats relative inputs.
             recent_reply = (
                 len(dialogue_context) == 2 and dialogue_context[-1]["content"]
-                and self._last_spoke_at is not None and self._last_partner is not None
-                and self._last_spoke_at >= max(self._last_ready_input_at, self._body_scene_changed_at)
-                and now - self._last_spoke_at < 45
+                and self.conversation.recent_reply(now, since=max(self._last_ready_input_at, self._scene_changed_at))
             )
             if preparing := self._preparing_speech():
                 trace.mark("preparing_reply")
@@ -2453,7 +2196,7 @@ class Player:
                                  "给空闲的上身关节一段短动作，自然收势。现在就想动则省略 sync。")
             elif recent_reply:
                 review = self.presence.speech_review
-                if review and review.topic_turn and review.partner == self._last_partner:
+                if review and review.topic_turn and review.partner == self.conversation.last_partner:
                     conversation = review
                 state.append("上句是你刚才对玩家说过的话。可以延续当时的情绪，别重做已结束的动作。")
                 dialogue_context = [{"role": "assistant", "content": dialogue_context[-1]["content"][:120]}]
@@ -2484,7 +2227,7 @@ class Player:
         elif plan and plan.silence:
             trace.mark("silence")
             if background and not self.dispatcher.finite_motion_active and feedback.arm_continuation is None:
-                self._clear_body_intent()
+                self.presence.clear_activity()
 
     async def _continue_pose(self, started: float, plan: ActionPlan | None, trace: TurnTrace) -> None:
         if not self.dispatcher.can_continue_pose(started):
@@ -2509,59 +2252,14 @@ class Player:
         if plan.balance is not None:
             await self._dispatch_action(ActionPlan(balance=plan.balance, activity=plan.activity), trace)
             if not (plan.pose_path or plan.activity):
-                self._clear_body_intent()
+                self.presence.clear_activity()
         elif not plan.pose_path and plan.silence and not plan.has_body_action():
             trace.mark("silence")
-            self._clear_body_intent()
-
-    def _clear_body_intent(self) -> None:
-        self.presence.activity = None
-        if self.presence.focus and self.presence.focus.kind == "act":
-            self.presence.focus = None
+            self.presence.clear_activity()
 
     def _finish_trace(self, trace: TurnTrace, chars: int = 0) -> None:
-        directions = MOTION_CHANNELS | {"idle", "head"}
-        sent = [
-            detail for receipt in trace.actions for detail in receipt["details"]
-            if detail.partition("=")[0] in directions
-        ]
-        # A solved reach reports its prediction separately. Record the channels
-        # that actually ran without treating the predicted position as feedback.
-        described = {detail.partition("=")[0] for detail in sent}
-        if "head" in described:
-            described.add("view")
-        dispatched = {channel for receipt in trace.actions for channel in receipt["dispatched"]
-                      if channel in directions}
-        sent.extend(sorted(dispatched - described))
-        blocked = [
-            f"{channel}={reason}" for receipt in trace.actions
-            for channel, reason in receipt["blocked"].items() if channel in directions
-        ]
-        if trace.t_start >= self._body_scene_changed_at and (sent or blocked or "motion_request" in trace.marks):
-            source = " ".join(trace.user_text.split())[:65] if trace.user_text else "自主活动"
-            if trace.user_text:
-                # Only player turns may replace this receipt. The body loop may
-                # have dispatched different movements before the next question.
-                channels = sorted({target for action in trace.actions
-                                   for target in action.get("targets", action["dispatched"])
-                                   if target in MOTION_CHANNELS})
-                summary = "已派发 " + "、".join(channels) if channels else "没有派发动作"
-                if "requested_motion_partial" in trace.marks:
-                    summary += "，只派发了请求的一部分"
-                if channels and "requested_motion_not_sent" in trace.marks:
-                    summary += "，没有派发玩家要求部位的动作"
-                if blocked:
-                    summary += "，有指令被拦截"
-                self._last_player_motion = (
-                    time.monotonic(), f"上次对话动作记录（第 {trace.turn_id} 轮）：{summary}。按记录回答，动作效果以现场反馈为准。"
-                )
-            if any(detail.startswith(("motion_path=", "view_path=")) for detail in sent):
-                result = "控制器已接收 " + "、".join(sent) + "。序列按步骤执行，进度见当前身体状态。"
-            else:
-                result = "已派发 " + "、".join(sent) if sent else "没有身体指令被派发"
-            if blocked:
-                result += "。被拦截 " + "、".join(blocked)
-            self._recent_body_results.append((not trace.user_text, f"第 {trace.turn_id} 轮（{source}）：{result}"))
+        if trace.t_start >= self._scene_changed_at:
+            self.motion_history.record(trace)
         trace.chars = chars
         trace.mark("done")
         self.latency.add(trace)
@@ -2642,7 +2340,7 @@ class Player:
             cue = draft.cue
         if cue is not None:
             targets, _ = target_steps(cue, self.cfg.avatar)
-            newer_request = self._body_waiting_for and self._body_waiting_for.ts > trace.t_start
+            newer_request = self.motion.waiting_for and self.motion.waiting_for.ts > trace.t_start
             if newer_request or self.dispatcher.speech_gesture_conflicts(targets):
                 trace.mark("speech_cue_superseded")
                 expression = ActionPlan(emotion=cue.emotion, thinking=cue.thinking)
@@ -2657,8 +2355,8 @@ class Player:
         if self._on_speech is not None:
             self._on_speech(cleaned)
         if caption_sent or "tts_playing" in trace.marks:
-            self._last_spoke_at = time.monotonic()
-            self._last_playback = getattr(line.output, "playback", None) if line and "tts_playing" in trace.marks else None
+            playback = getattr(line.output, "playback", None) if line and "tts_playing" in trace.marks else None
+            self.conversation.spoke(time.monotonic(), playback)
             if "first_visible" not in trace.marks:
                 trace.mark("first_visible")
             return draft
@@ -2721,18 +2419,6 @@ class Player:
             self._log(self._ui(f"[tts] 等待播放状态失败，后续对话继续。{exc}", f"[tts] Cannot check playback. Chat will continue. {exc}"))
             return None
 
-    def _intent_context(self, now: float, *, include_activity: bool = True) -> list[str]:
-        focus = self.presence.focus
-        lines = [focus.describe(now)] if focus and (include_activity or focus.kind != "act") else []
-        if include_activity and self.presence.activity and self.presence.activity != self.presence.focus:
-            lines.append(
-                f"【身体活动意图】{self.presence.activity.subject}。"
-                "根据当前姿势和对话，决定是接着做、放下，还是继续听。"
-            )
-        if self.presence.listening:
-            lines.append("当前注意力偏向听对方；若没有新的转写，暂时无法确认声音的内容或来源。")
-        return lines
-
     async def _dispatch_action(
         self,
         plan: ActionPlan,
@@ -2751,7 +2437,7 @@ class Player:
             if self._body_llm is not None and not trace.user_text and "body_loop" not in trace.marks:
                 trace.mark("body_referred_to_loop")
                 return
-        if trace.t_start < self._body_scene_changed_at:
+        if trace.t_start < self._scene_changed_at:
             if guarded.has_body_action():
                 trace.mark("action_stale_scene")
                 self._log("[action] 场景或 Avatar 已变化，丢弃上一场景的动作")
@@ -2785,21 +2471,14 @@ class Player:
         if self.dispatcher.tracking_turn:
             self._feedback_wake.set()
         targets, steps = target_steps(guarded, self.cfg.avatar, receipt.dispatched)
-        if guarded.takes_body_control(receipt.dispatched):
-            self._take_body_control(trace)
-        if guarded.idle == "still" or set(receipt.dispatched).intersection({"move", "view", "motion_path", "view_path"}):
-            self._motion_context_at = time.monotonic()
+        if self.motion.on_dispatch(guarded, receipt.dispatched, started_at=trace.t_start, requested=bool(trace.user_text)):
+            self._withdraw_superseded_cue()
         if guarded.idle == "still" or (guarded.pose_release and "pose_path" in receipt.dispatched):
-            if self.presence.focus and self.presence.focus.kind == "act":
+            if self.presence.clear_activity():
                 trace.mark("focus_cleared")
-            self._clear_body_intent()
         elif guarded.activity and targets:
-            if self.presence.activity is None or self.presence.activity.subject != guarded.activity:
-                self.presence.activity = AttentionFocus("act", guarded.activity, time.monotonic())
-            if not guarded.focus and (self.presence.focus is None or self.presence.focus.kind == "act"):
-                if self.presence.focus != self.presence.activity:
-                    self.presence.focus = self.presence.activity
-                    trace.mark("focus_changed")
+            if self.presence.start_activity(guarded.activity, time.monotonic(), take_focus=not guarded.focus):
+                trace.mark("focus_changed")
         if not was_autonomous and self.dispatcher.autonomous_motion_enabled:
             self._request_body_assessment("已恢复自由活动，可根据现有姿势重新选择做什么。")
         trace.record_action(receipt, targets, steps)
@@ -2813,9 +2492,7 @@ class Player:
                 "", source="motion",
             ))
 
-    def _take_body_control(self, trace: TurnTrace) -> None:
-        """Invalidate older plans only after a newer action has been accepted."""
-        self._body_revision += 1
+    def _withdraw_superseded_cue(self) -> None:
         # The next turn actually moved. Keep the earlier speech but do
         # not replay its queued gesture or turn over the newer motion.
         pending = self._pending_answer
@@ -2823,17 +2500,6 @@ class Player:
                 and pending.draft.cue is not None and self._awaiting_playback(pending)):
             pending.draft.cue = None
             pending.trace.mark("speech_cue_superseded")
-        if trace.user_text:
-            self.dispatcher.cancel_pose_continuation()
-            # A queued rest or settlement describes the previous pose.
-            # Live handoffs have their own ownership checks.
-            if self._body_feedback and not self._body_feedback.continues_motion:
-                self._body_feedback = None
-        if trace.user_text or self.dispatcher.tracking_turn:
-            self._body_reserved_until = self.dispatcher.motion_horizon()
-        if self._body_last_heard and self._body_last_heard.ts <= trace.t_start:
-            self._body_last_heard = None
-        self._body_wake.set()
 
     def _set_voice_output(self, enabled: bool) -> None:
         if enabled and not self._voice_control_available:

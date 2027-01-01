@@ -720,7 +720,7 @@ def test_unmatched_voice_cannot_keep_an_enrollment_open(player, tracker, tmp_pat
     _reply(player, _ASK, _hear(player, label, "我是小雨。"))
     _reply(player, reply, _hear(player, None, "好的。"))
     _reply(player, reply, _hear(player, None, "嗯。"))
-    assert not player._speaker_question
+    assert not player.conversation.speaker_question
     _reply(player, _YES, _hear(player, label, "好久不见。"))
     assert tracker.identify(audio) == label
     assert not (tmp_path / "speakers.json").exists()
@@ -746,7 +746,7 @@ def test_voice_consent_uses_normal_dialogue_and_survives_restart(player, tracker
 
 
 @pytest.mark.parametrize("case", [
-    "other", "mixed", "unknown", "forged", "queued", "stt_delayed", "late", "denied", "disabled", "world", "dry_run",
+    "other", "mixed", "unknown", "forged", "queued", "stt_delayed", "late", "denied", "disabled", "world", "avatar", "dry_run",
 ])
 def test_voice_question_only_accepts_the_next_matching_live_reply(player, tracker, tmp_path, case):
     first = _audio((1, 0, 0))
@@ -759,6 +759,8 @@ def test_voice_question_only_accepts_the_next_matching_live_reply(player, tracke
     _reply(player, _ASK, _hear(player, label, "我是小雨。"))
     if case == "world":
         player._handle_event(LogEvent("world", "Joining", data={"world": "other"}))
+    elif case == "avatar":
+        player._on_osc("/avatar/change", ["avtr_new"])
     answer = _hear(player, tracker.identify(first), "好的。")
     # Captured before the question, but delivered after VAD and recognition.
     before = SpeechTiming(queued.ts - 1, queued.ts, answer.ts, answer.ts, answer.ts, answer.ts)

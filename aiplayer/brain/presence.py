@@ -129,6 +129,58 @@ class Presence:
                                     exchange.topic_turn if exchange else None)
         return True
 
+    def update_focus(self, plan: "ActionPlan", now: float, *, may_start_topic: bool,
+                     partner: tuple[str, str] | None, topic_turn: int | None) -> bool:
+        """Apply a dialogue decision. A late caption must not restart a released pose."""
+        if plan.focus == "clear":
+            self.focus = None
+            self.speech_review = None
+            return True
+        kind, _, subject = plan.focus.partition(":")
+        if kind == "act" and plan.pose_release:
+            return False
+        current = self.focus
+        if kind == "consider" and not may_start_topic:
+            return False
+        if kind in {"listen", "consider"}:
+            self.speech_review = None
+        owner = partner if kind != "act" else None
+        if not owner and current and (current.kind, current.subject) == (kind, subject):
+            return False
+        if (not current or (current.kind, current.subject, current.partner) != (kind, subject, owner)
+                or (kind == "consider" and topic_turn and current.topic_turn != topic_turn)):
+            self.focus = AttentionFocus(kind, subject, now, owner, topic_turn)
+            return True
+        return False
+
+    def start_activity(self, subject: str, now: float, *, take_focus: bool) -> bool:
+        """Track the movement without displacing a conversation."""
+        if self.activity is None or self.activity.subject != subject:
+            self.activity = AttentionFocus("act", subject, now)
+        if not take_focus or (self.focus and self.focus.kind != "act") or self.focus == self.activity:
+            return False
+        self.focus = self.activity
+        return True
+
+    def clear_activity(self) -> bool:
+        self.activity = None
+        if self.focus and self.focus.kind == "act":
+            self.focus = None
+            return True
+        return False
+
+    def intent_context(self, now: float, *, include_activity: bool = True) -> list[str]:
+        focus = self.focus
+        lines = [focus.describe(now)] if focus and (include_activity or focus.kind != "act") else []
+        if include_activity and self.activity and self.activity != self.focus:
+            lines.append(
+                f"【身体活动意图】{self.activity.subject}。"
+                "根据当前姿势和对话，决定是接着做、放下，还是继续听。"
+            )
+        if self.listening:
+            lines.append("当前注意力偏向听对方；若没有新的转写，暂时无法确认声音的内容或来源。")
+        return lines
+
     def player_left(self, name: str) -> None:
         for attr in ("focus", "speech_review"):
             focus = getattr(self, attr)

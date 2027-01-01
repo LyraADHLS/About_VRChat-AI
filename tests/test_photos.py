@@ -628,7 +628,7 @@ class PhotoTests(unittest.IsolatedAsyncioTestCase):
         p.photos.set_avatar("one", "月亮")
         p.photos.frame = Frame(jpeg(), Vision.last_capture_at, "one")
         await p.photo_command("/photo self 64,32,128,96 旧外套")
-        p._reset_view()
+        p._on_osc("/avatar/change", [])
         p.cfg = replace(p.cfg, safety=replace(p.cfg.safety, dry_run=False))
         p.dispatcher = Mock(tracking_turn=False, tracking_motion=False, motion_feedback_parameters=())
         clock = Mock()

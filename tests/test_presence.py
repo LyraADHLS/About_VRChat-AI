@@ -12,14 +12,22 @@ from aiplayer.brain.motion_request import MotionRequest, preserve_turn_units
 from aiplayer.brain.presence import AttentionFocus, Presence
 from aiplayer.brain.prompt import coordinated_pose_instructions
 from aiplayer.config import Avatar, load_config
-from aiplayer.latency import LatencyLog
+from aiplayer.latency import LatencyLog, TurnTrace
 from aiplayer.motion.contact import ContactTarget
+from aiplayer.motion.controller import DispatchReceipt
 from aiplayer.motion.plan import parse_control_line
 from aiplayer.motion.posture import BalanceGoal
 from aiplayer.osc import VRChatOSC
 from aiplayer.perception.logtail import LogEvent
 from aiplayer.runtime import Input, Player, State
 from aiplayer.speech.speakers import SpeakerLabel
+
+
+def record_pose(player, detail, *, requested=False):
+    trace = TurnTrace(turn_id=1, user_text="抬手" if requested else "")
+    receipt = DispatchReceipt(requested=("pose_path",), dispatched=("pose_path",), details=(f"pose_path={detail}",))
+    trace.record_action(receipt, {"pose_path"}, [])
+    player.motion_history.record(trace)
 
 
 class ScriptedLlm:
@@ -65,9 +73,9 @@ class PresenceTests(unittest.IsolatedAsyncioTestCase):
         first = await context()
         self.assertIn("刚才那件事让我笑了", first)
         self.assertNotIn("铁路笑话", first)
-        player._last_spoke_at -= 60
+        player.conversation.last_spoke_at -= 60
         self.assertNotIn("刚才那件事让我笑了", await context())
-        player._last_spoke_at = time.monotonic()
+        player.conversation.last_spoke_at = time.monotonic()
         player.memory.add("", "这个话题不要自问自答")
         self.assertNotIn("不要自问自答", await context())
 
@@ -120,26 +128,20 @@ class PresenceTests(unittest.IsolatedAsyncioTestCase):
                              avatar=Avatar(right_arm_axes=("Lift", "Bend", "Wrist")))
         self.addAsyncCleanup(player.dispatcher.aclose)
         player._body_llm = ScriptedLlm(["<<silence>>"])
-        player._last_body_review_at = time.monotonic() - 90
-        player._request_body_assessment("上个活动的空闲机会", quiet=True)
+        player.motion.last_review_at = time.monotonic() - 90
+        player.motion.request("上个活动的空闲机会", quiet=True)
         player.feed("请抬起右手")
         await player._run_turn([player.inputs.get_nowait()])
-        self.assertIsNone(player._body_feedback)
-        self.assertGreater(player._body_reserved_until, time.monotonic())
+        self.assertIsNone(player.motion.feedback)
+        self.assertGreater(player.motion.reserved_until, time.monotonic())
         async with asyncio.timeout(3):
             while player.dispatcher.finite_motion_active:
                 await asyncio.sleep(.01)
-        player._body_wake.clear()
-        presence = asyncio.create_task(player._presence_loop())
-        try:
-            await asyncio.sleep(.08)
-            self.assertIsNone(player._body_feedback)
-            player._body_reserved_until -= 90
-            await asyncio.wait_for(player._body_wake.wait(), .5)
-            self.assertTrue(player._body_feedback.quiet_body_review)
-        finally:
-            presence.cancel()
-            await asyncio.gather(presence, return_exceptions=True)
+        now = time.monotonic()
+        player.motion.review_if_idle(now, player.cfg.attention.body_review_seconds)
+        self.assertIsNone(player.motion.feedback)
+        player.motion.review_if_idle(now + 90, player.cfg.attention.body_review_seconds)
+        self.assertTrue(player.motion.feedback.quiet_body_review)
 
     async def test_release_closes_the_activity_and_supersedes_an_old_settlement(self):
         wave = "activity=肩旁挥手 pose_path=450:right_arm:.6:.3:0/350:right_arm:.6:.6/350:right_arm:.6:.3/release"
@@ -153,7 +155,7 @@ class PresenceTests(unittest.IsolatedAsyncioTestCase):
         player._on_motion_settled("上一段动作")
         player.feed("请挥挥手")
         await player._run_turn([player.inputs.get_nowait()])
-        self.assertIsNone(player._body_feedback)
+        self.assertIsNone(player.motion.feedback)
         self.assertIsNone(player.presence.activity)
         self.assertIs(player.presence.focus, listening)
         self.assertTrue(player.dispatcher.finite_motion_active)
@@ -216,17 +218,50 @@ class PresenceTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(player.dispatcher.aclose)
         player._body_llm = ScriptedLlm([])
         player.feed("你在吗？")
-        self.assertIsNone(player._body_waiting_for)
+        self.assertIsNone(player.motion.waiting_for)
         player.feed("请向左转80度")
         player.feed("双手合十")
         first, second, third = [player.inputs.get_nowait() for _ in range(3)]
         second.ts = third.ts
-        self.assertIs(player._body_waiting_for, third)
+        player._on_osc("/avatar/change", ["avtr_new"])
+        self.assertIs(player.motion.waiting_for, third)
         await player._run_turn([first])
         await player._run_turn([second])
-        self.assertIs(player._body_waiting_for, third)
+        self.assertIs(player.motion.waiting_for, third)
         await player._run_turn([third])
-        self.assertIsNone(player._body_waiting_for)
+        self.assertIsNone(player.motion.waiting_for)
+
+    async def test_avatar_change_discards_inflight_pose_and_replans_without_losing_partner(self):
+        player = self.player("<<action=none>>\n我在听。")
+        self.addAsyncCleanup(player.dispatcher.aclose)
+        await player._run_turn([Input("在吗？", "甲", source="chat", addressed=True)])
+        record_pose(player, "旧模型上的动作", requested=True)
+        self.assertIn("旧模型上的动作", player.motion_history.for_dialogue())
+        replanned = asyncio.Event()
+
+        class ChangingAvatar(ScriptedLlm):
+            async def stream(self, messages, model=None):
+                self.messages.append(messages)
+                if len(self.messages) == 1:
+                    player._on_osc("/avatar/change", ["avtr_new"])
+                    yield "<<silence head=left:normal:150>>"
+                else:
+                    replanned.set()
+                    yield "<<silence>>"
+
+        player._body_llm = ChangingAvatar(())
+        player.cfg = replace(player.cfg, attention=replace(player.cfg.attention, body_review_seconds=1))
+        body = asyncio.create_task(player._body_loop())
+        try:
+            await asyncio.wait_for(replanned.wait(), 2)
+            self.assertIn("Avatar 已切换", str(player._body_llm.messages[1]))
+            self.assertFalse(any(addr == "/input/LookHorizontal" and args[0] for _, addr, args in player.osc.sent))
+            self.assertEqual(player.motion_history.for_dialogue(), "")
+            self.assertEqual(player.motion_history.last_request(time.monotonic()), "")
+            self.assertEqual(player.conversation.last_partner, ("chat", "甲"))
+        finally:
+            body.cancel()
+            await asyncio.gather(body, return_exceptions=True)
 
     async def test_pending_pose_survives_hearing_a_request_until_dialogue_commits(self):
         player = self.player("<<silence>>", "<<gaze=left:soft:150>>\n好，不过我现在不想动。",
@@ -241,7 +276,7 @@ class PresenceTests(unittest.IsolatedAsyncioTestCase):
         player.dispatcher._advance_pose_handoff(handoff.end - 1)
         player._on_stt_transcript("能挥挥手吗？", "zh")
         ambient = player.inputs.get_nowait()
-        self.assertIsNone(player._body_waiting_for)
+        self.assertIsNone(player.motion.waiting_for)
         self.assertTrue(player.dispatcher.can_continue_pose(handoff.started))
         await player._run_turn([ambient])
         player.feed("你能挥手吗？")
@@ -283,7 +318,9 @@ class PresenceTests(unittest.IsolatedAsyncioTestCase):
     async def test_question_does_not_inherit_background_motion_instructions(self):
         player = self.player("<<action=none>>\n我在看风景。")
         self.addAsyncCleanup(player.dispatcher.aclose)
-        player._recent_body_results.extend([(True, "先前的自主动作"), (False, "玩家要求的动作"), (True, "最近的自主动作")])
+        record_pose(player, "先前的自主动作")
+        record_pose(player, "玩家要求的动作", requested=True)
+        record_pose(player, "最近的自主动作")
         player.feed("你在干嘛呀？")
         await player._run_turn([Input("想自然收住就写 <<silence>>。", "", source="motion"),
                                 player.inputs.get_nowait()])
@@ -330,7 +367,7 @@ class PresenceTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("来源标签为「甲」", messages[-1]["content"])
         self.assertIsNone(player.presence.opportunity(time.monotonic() + 100, 1))
         self.assertNotIn("供回忆", str(player.memory.render()))
-        self.assertEqual(player._last_partner, ("chat", "甲"))
+        self.assertEqual(player.conversation.last_partner, ("chat", "甲"))
 
     async def test_body_thought_inherits_conversation_and_expires_when_partner_leaves(self):
         for leave_during_planning in (True, False):
@@ -452,7 +489,7 @@ class PresenceTests(unittest.IsolatedAsyncioTestCase):
             item = player.inputs.get_nowait()
             self.assertFalse(item.addressed)
             if seconds is not None:
-                item.ts = player._last_spoke_at + seconds
+                item.ts = player.conversation.last_spoke_at + seconds
             await player._run_turn([item])
             return player.llm.messages[-1][-2]["content"]
 
@@ -463,15 +500,15 @@ class PresenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("同一来源", await hear("你们继续。", other, 3))
         self.assertNotIn("同一来源", await hear("之前说到哪？", voice, 65))
         player._handle_event(LogEvent("world", "", data={"world": "next"}))
-        self.assertIsNone(player._last_spoke_at)
+        self.assertIsNone(player.conversation.last_spoke_at)
         self.assertNotIn("同一来源", await hear("到了。", voice))
-        self.assertIsNone(player._speaker_question)
+        self.assertIsNone(player.conversation.speaker_question)
 
     async def test_unidentified_followup_reaches_dialogue_without_old_motion_recap(self):
         player = self.player("你觉得是哪里慢？", "等我开口太久了。", "<<silence>>")
         self.addAsyncCleanup(player.dispatcher.aclose)
         player._body_llm = ScriptedLlm(())
-        player._recent_body_results.append((False, "上轮转身的详细参数"))
+        record_pose(player, "上轮转身的详细参数", requested=True)
         for text in ("有点慢。", "说的是声音，不是刚才的动作。", "刚才转身了吗？"):
             player._on_stt_transcript(text, "zh")
             await player._run_turn([player.inputs.get_nowait()])
@@ -480,13 +517,13 @@ class PresenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("说话人未确认", exchange[-2]["content"])
         self.assertNotIn("上轮转身的详细参数", exchange[-2]["content"])
         self.assertIn("上轮转身的详细参数", player.llm.messages[2][-2]["content"])
-        self.assertIsNone(player._speaker_question)
+        self.assertIsNone(player.conversation.speaker_question)
 
     async def test_mixed_batch_marks_only_the_utterances_received_before_speaking(self):
         player = self.player("那就出发吧。", "<<silence>>")
         self.addAsyncCleanup(player.dispatcher.aclose)
         await player._run_turn([Input("出发吗？", "甲", source="stt")])
-        then = player._last_spoke_at
+        then = player.conversation.last_spoke_at
         await player._run_turn([
             Input("我想先买水。", "甲", source="stt", ts=then - .8),
             Input("还有我。", "乙", source="chat", ts=then - .2, addressed=True),
@@ -509,7 +546,7 @@ class PresenceTests(unittest.IsolatedAsyncioTestCase):
         player = self.player("<<lookup=body>>", "我打算摆个夸张点的。", "<<silence>>")
         self.addAsyncCleanup(player.dispatcher.aclose)
         player._body_llm = ScriptedLlm(())
-        player._recent_body_results.append((False, "刚派发的一次姿势"))
+        record_pose(player, "刚派发的一次姿势", requested=True)
         for text in ("你会怎么给这张照片摆造型？", "你蹲下试试"):
             player._on_stt_transcript(text, "zh")
             await player._run_turn([player.inputs.get_nowait()])
@@ -631,7 +668,7 @@ class PresenceTests(unittest.IsolatedAsyncioTestCase):
             player.llm.release.set()
             await asyncio.wait_for(turn, 1)
         self.assertTrue(player.dispatcher.finite_motion_active)
-        self.assertIsNone(player._body_waiting_for)
+        self.assertIsNone(player.motion.waiting_for)
 
     async def test_slow_first_body_decision_survives_chat_without_duplicate_idle_review(self):
         entered, release = asyncio.Event(), asyncio.Event()
@@ -647,11 +684,11 @@ class PresenceTests(unittest.IsolatedAsyncioTestCase):
         player._body_llm = SlowBody(())
         body = asyncio.create_task(player._body_loop())
         await asyncio.wait_for(entered.wait(), 1)
-        player._last_body_review_at = time.monotonic() - 120
+        player.motion.last_review_at = time.monotonic() - 120
         presence = asyncio.create_task(player._presence_loop())
         try:
             await asyncio.sleep(.1)
-            self.assertIsNone(player._body_feedback)
+            self.assertIsNone(player.motion.feedback)
             player.feed("你觉得这里的音乐怎么样？")
             release.set()
             async with asyncio.timeout(1):
@@ -755,7 +792,7 @@ class PresenceTests(unittest.IsolatedAsyncioTestCase):
                 self.addAsyncCleanup(player.dispatcher.aclose)
                 player._body_llm = ScriptedLlm([])
                 player.feed(question)
-                self.assertIsNone(player._body_waiting_for)
+                self.assertIsNone(player.motion.waiting_for)
                 await player._run_turn([player.inputs.get_nowait()])
                 report = player.latency._recent[-1]
                 self.assertIn("motion_result_question_no_repeat", report["marks_s"])
@@ -780,9 +817,9 @@ class PresenceTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_player_input_does_not_wait_for_memory_reflection_to_clean_up(self):
         player = self.player("<<action=none>>\n我在。")
-        player.cfg = replace(player.cfg, stt=replace(player.cfg.stt, enabled=False))
+        player.cfg = replace(player.cfg, stt=replace(player.cfg.stt, enabled=False),
+                             memory=replace(player.cfg.memory, reflection_idle_s=0))
         player._reflection_target_id = 1
-        player._last_activity_at -= player.cfg.memory.reflection_idle_s + 1
         player._stt_listener = SimpleNamespace(sound_quiet_until=time.monotonic() + 60)
         started = asyncio.Event()
         cancelling = asyncio.Event()
@@ -933,10 +970,10 @@ class PresenceTests(unittest.IsolatedAsyncioTestCase):
         player._on_stt_transcript("这样子就挺好的，你能挥挥手吗？", "zh")
         item = player.inputs.get_nowait()
         self.assertFalse(item.addressed)
-        self.assertIsNone(player._body_waiting_for)
+        self.assertIsNone(player.motion.waiting_for)
         await player._run_turn([item])
         report = player.latency._recent[-1]
-        self.assertIsNone(player._body_waiting_for)
+        self.assertIsNone(player.motion.waiting_for)
         self.assertEqual(len(captures), 1)
         self.assertEqual(len(player.llm.messages), 3)
         self.assertIn("【身体能力边界】", player.llm.messages[0][0]["content"])
@@ -968,7 +1005,7 @@ class PresenceTests(unittest.IsolatedAsyncioTestCase):
                          ["这次动作指令没能发出去。"])
         await player._run_motion_turn([Input("休息之后", "", source="motion")], background=True)
         player.feed("你刚才挥手了吗？")
-        self.assertIsNone(player._body_waiting_for)
+        self.assertIsNone(player.motion.waiting_for)
         await player._run_turn([player.inputs.get_nowait()])
         self.assertIn("motion_result_question_no_repeat", player.latency._recent[-1]["marks_s"])
         self.assertEqual(player.latency._recent[-1]["actions"], [])
@@ -1139,14 +1176,16 @@ class PresenceTests(unittest.IsolatedAsyncioTestCase):
         await player.dispatcher.apply(parse_control_line("<<idle=still>>"))
         presence = asyncio.create_task(player._presence_loop())
         try:
-            player._last_body_review_at = time.monotonic() - 90
+            player.motion.last_review_at = time.monotonic() - 90
             await asyncio.sleep(.08)
-            self.assertIsNone(player._body_feedback)
+            self.assertIsNone(player.motion.feedback)
             await player.dispatcher.apply(parse_control_line("<<idle=active>>"))
-            await asyncio.wait_for(player._body_wake.wait(), .5)
-            self.assertIn("身体歇了一段时间", player._body_feedback.text)
+            async with asyncio.timeout(.5):
+                while player.motion.feedback is None:
+                    await asyncio.sleep(.01)
+            self.assertIn("身体歇了一段时间", player.motion.feedback.text)
             self.assertTrue(player.presence.listening)
-            self.assertTrue(await player._run_motion_turn([player._body_feedback], background=True))
+            self.assertTrue(await player._run_motion_turn([player.motion.feedback], background=True))
             async with asyncio.timeout(.6):
                 while not any(addr.endswith("/TestLift") and args[0] > .2 for _, addr, args in player.osc.sent):
                     await asyncio.sleep(.02)
@@ -1201,7 +1240,7 @@ class PresenceTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(player.dispatcher.aclose)
         player._body_llm = ScriptedLlm(("<<silence>>", "<<silence>>"))
         previous = "pose_path=1200:right_arm:0.04:0.1:0.03/hold:1800"
-        player._recent_body_results.append((True, previous))
+        record_pose(player, previous.removeprefix("pose_path="))
         player.dispatcher.note_avatar_parameter("Lift", .23)
         for fresh in (True, False):
             feedback = Input("身体状态", "", source="motion", quiet_body_review=fresh)
@@ -1280,7 +1319,7 @@ class PresenceTests(unittest.IsolatedAsyncioTestCase):
         handoff = player.dispatcher._pose_handoff
         assert handoff is not None
         player.dispatcher._advance_pose_handoff(handoff.end - 1)
-        self.assertTrue(await player._run_motion_turn([player._body_feedback], background=True))
+        self.assertTrue(await player._run_motion_turn([player.motion.feedback], background=True))
         self.assertTrue(player.dispatcher.has_balance_goal(BalanceGoal(bias=.55)))
         self.assertIs(player.dispatcher._pose_handoff, handoff)
         player.dispatcher._advance_pose_paths(handoff.end - .03)
@@ -1302,22 +1341,22 @@ class PresenceTests(unittest.IsolatedAsyncioTestCase):
             "<<pose_path=600:right_arm:0.55:0.25:0/hold:2100>>"
         ), offer_pose_continuation=True)
         handoff = player.dispatcher._pose_handoff
-        player._body_reviews_left = 1
+        player.motion.reviews_left = 1
         player.dispatcher._advance_pose_handoff(handoff.end - 1)
         body = asyncio.create_task(player._body_loop())
         try:
             async with asyncio.timeout(2):
                 while len(player._body_llm.messages) < 2:
                     await asyncio.sleep(.01)
-            self.assertEqual(player._body_rest_count, 0)
-            self.assertEqual(player._body_reviews_left, 1)
-            self.assertIsNone(player._body_feedback.pose_continuation)
+            self.assertEqual(player.motion.rest_count, 0)
+            self.assertEqual(player.motion.reviews_left, 1)
+            self.assertIsNone(player.motion.feedback.pose_continuation)
             async with asyncio.timeout(2):
-                while not player._body_rest_count:
+                while not player.motion.rest_count:
                     await asyncio.sleep(.01)
             self.assertEqual(len(player._body_llm.messages), 3)
-            self.assertEqual(player._body_reviews_left, 0)
-            self.assertIsNone(player._body_feedback)
+            self.assertEqual(player.motion.reviews_left, 0)
+            self.assertIsNone(player.motion.feedback)
         finally:
             body.cancel()
             await asyncio.gather(body, return_exceptions=True)
@@ -1337,12 +1376,12 @@ class PresenceTests(unittest.IsolatedAsyncioTestCase):
         handoff = player.dispatcher._pose_handoff
         assert handoff is not None
         player.dispatcher._advance_pose_handoff(handoff.end - 1)
-        feedback = player._body_feedback
+        feedback = player.motion.feedback
         assert feedback is not None
-        player._body_feedback = None  # The body loop consumes the request before planning.
+        player.motion.feedback = None  # The body loop consumes the request before planning.
         self.assertFalse(await player._run_motion_turn([feedback], background=True))
         self.assertIn("Unknown pose channel: 0.05", player.latency._recent[-1]["actions"][0]["blocked"]["pose_path"])
-        recovery = player._body_feedback
+        recovery = player.motion.feedback
         assert recovery is not None
         self.assertIsNone(recovery.pose_continuation)
 
@@ -1375,7 +1414,7 @@ class PresenceTests(unittest.IsolatedAsyncioTestCase):
                 started = player.dispatcher._pose_paths["right"][0]
                 player.dispatcher._advance_pose_paths(started + 4)
                 self.assertEqual(player.dispatcher._pose_start("right"), (0.0, 0.0, 0.0))
-                self.assertIsNone(player._body_feedback)
+                self.assertIsNone(player.motion.feedback)
                 self.assertEqual(len(body_llm.messages), 1)
 
     async def test_quiet_choice_backs_off_and_drops_finished_activity(self):
@@ -1383,20 +1422,20 @@ class PresenceTests(unittest.IsolatedAsyncioTestCase):
         player._body_llm = ScriptedLlm(("<<silence>>",))
         player.presence.activity = AttentionFocus("act", "已经做完的活动", time.monotonic())
         player.presence.focus = player.presence.activity
-        player._request_body_assessment("现有动作结束", quiet=True)
+        player.motion.request("现有动作结束", quiet=True)
         body = asyncio.create_task(player._body_loop())
         try:
             async with asyncio.timeout(1):
-                while not player._body_rest_count:
+                while not player.motion.rest_count:
                     await asyncio.sleep(.02)
             self.assertIsNone(player.presence.activity)
             self.assertIsNone(player.presence.focus)
-            player._last_body_review_at = player.presence.quiet_since = time.monotonic() - 15
+            player.motion.last_review_at = player.presence.quiet_since = time.monotonic() - 15
             presence = asyncio.create_task(player._presence_loop())
             try:
                 await asyncio.sleep(.08)
                 self.assertEqual(len(player._body_llm.messages), 1)
-                self.assertIsNone(player._body_feedback)
+                self.assertIsNone(player.motion.feedback)
             finally:
                 presence.cancel()
                 await asyncio.gather(presence, return_exceptions=True)
@@ -1549,7 +1588,7 @@ class PresenceTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(player.presence.opportunity(time.monotonic() + 90, 1))
                 self.assertEqual(len(player.llm.messages), 2)
                 if "say=on" in last:
-                    self.assertEqual(player._last_partner, ("chat", "甲"))
+                    self.assertEqual(player.conversation.last_partner, ("chat", "甲"))
                     self.assertEqual(player.memory.render(), [{"role": "assistant", "content": "一起去看海吧。"}])
                 else:
                     self.assertFalse(player.memory.render())
@@ -1674,14 +1713,14 @@ class PresenceTests(unittest.IsolatedAsyncioTestCase):
                 player._body_llm = ScriptedLlm([])
                 player._queue_player_input(Input(text, "甲", source="stt", addressed=True))
                 item = player.inputs.get_nowait()
-                self.assertIs(player._body_waiting_for, item)
+                self.assertIs(player.motion.waiting_for, item)
                 await player._run_turn([item])
                 report = player.latency._recent[-1]
                 self.assertIn("missing_action_retry", report["marks_s"])
                 self.assertNotIn("requested_motion_not_sent", report["marks_s"])
                 self.assertEqual([a["details"] for a in report["actions"]], [["move=back:0.5:600"]])
-                self.assertIsNone(player._body_waiting_for)
-                self.assertIsNone(player._body_last_heard)
+                self.assertIsNone(player.motion.waiting_for)
+                self.assertIsNone(player.motion.last_heard)
 
     def test_step_request_checks_path_order_without_turning_descriptions_into_commands(self):
         for text in ("我以前后退过。", "你刚才后退了吗？", "别后退。", "前进是什么意思？", "刚才往左走了吗？"):
