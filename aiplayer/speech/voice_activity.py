@@ -19,6 +19,27 @@ SILERO_SHA256 = "f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b3
 _STEP = 512  # 32 ms of new audio at 16 kHz
 
 
+def _voice_side(frame: np.ndarray) -> int:
+    """Left (-1) or right (+1) only when the earlier ear is also louder."""
+    import numpy as np
+
+    left, right = (frame - frame.mean(axis=0)).T.copy()
+    # Search ±0.75 ms at 16 kHz. A positive lag means the right ear heard it first.
+    right = right[12:-12]
+    peaks = np.correlate(left, right, mode="valid")
+    offset = int(peaks.argmax())
+    left = left[offset:offset + len(right)]
+    l_power, r_power = left @ left, right @ right
+    if min(l_power, r_power) < len(right) * 1e-7 or peaks[offset] < .78 * np.sqrt(l_power * r_power):
+        return 0
+    lag = offset - 12
+    if lag > 1 and r_power > 1.5 * l_power:
+        return 1
+    if lag < -1 and l_power > 1.5 * r_power:
+        return -1
+    return 0
+
+
 def load_silero(path: Path):
     """Check the exact model before passing it to the native runtime."""
     if hashlib.sha256(path.read_bytes()).hexdigest() != SILERO_SHA256:
@@ -75,10 +96,14 @@ class SpeechSegmenter:
         self.silence = max(1, sample_rate * cfg.silence_ms // 1000)
         self.maximum = int(sample_rate * max(1, cfg.max_utterance_s))
         self.quiet_until = 0.0
+        self.voice_side = 0
+        self._onset: list[tuple[float, int]] = []
         self._vad = vad if sample_rate == 16000 else None
         if self._vad is not None:
             self._vad.reset()
             self._window = np.zeros(self._vad.window_size(), dtype=np.float32)
+            process_only = cfg.capture_mode.strip().lower() in {"", "process"}
+            self._stereo = np.zeros((_STEP, 2), dtype=np.float32) if process_only else None
             self._filled = 0
             self._packet_end = 0.0
         self._frames: deque = deque()
@@ -88,11 +113,10 @@ class SpeechSegmenter:
     def feed(self, chunk: np.ndarray, now: float):
         import numpy as np
 
-        mono = np.asarray(chunk, dtype=np.float32)
-        if not mono.size:
+        samples = np.asarray(chunk, dtype=np.float32)
+        if not samples.size:
             return
-        if mono.ndim > 1:
-            mono = mono.mean(axis=1)
+        mono = samples.mean(axis=1) if samples.ndim > 1 else samples
         if self._vad is None:
             mono = mono - float(mono.mean())
             voiced = float(np.sqrt(np.mean(mono * mono))) >= self.threshold
@@ -104,20 +128,32 @@ class SpeechSegmenter:
         # Silero needs the preceding 64 samples as context, once per 512 new
         # samples. Never duplicate that context in the audio sent to SenseVoice.
         self._packet_end = now
+        stereo = self._stereo if samples.shape[1:] == (2,) else None
         while len(mono):
             take = min(_STEP - self._filled, len(mono))
+            if stereo is not None:
+                stereo[self._filled:self._filled + take] = samples[:take]
+                samples = samples[take:]
             self._window[64 + self._filled:64 + self._filled + take] = mono[:take]
             mono = mono[take:]
             self._filled += take
             if self._filled == _STEP:
-                segment = self._classify(now - len(mono) / self.rate)
+                segment = self._classify(now - len(mono) / self.rate, stereo)
                 if segment:
                     yield segment
 
-    def _classify(self, end: float) -> Utterance | None:
+    def _classify(self, end: float, stereo: np.ndarray | None = None) -> Utterance | None:
         frame = self._window[64:64 + self._filled].copy()
         self._window[64 + self._filled:] = 0
         voiced = self._vad.is_speech(self._window)
+        # Decide once from the strongest half of the first 320 ms of speech.
+        # Later room noise and short pauses cannot pull the head to the other side.
+        if voiced and stereo is not None and len(self._onset) < 10:
+            self._onset.append((float((stereo * stereo).sum()), _voice_side(stereo)))
+            if len(self._onset) == 10:
+                cutoff = sorted(self._onset)[5][0]
+                sides = {side for power, side in self._onset if power >= cutoff}
+                self.voice_side = sides.pop() if len(sides) == 1 else 0
         self._window[:64] = self._window[-64:]
         self._filled = 0
         return self._accept(frame, voiced, end)
@@ -152,6 +188,8 @@ class SpeechSegmenter:
             audio = np.concatenate(self._frames)[:keep]
             segment = Utterance(self.room, audio, self.rate, self._started, self._ended, now)
         self._frames.clear()
+        self._onset.clear()
+        self.voice_side = 0
         self._total = self._voice = self._tail = 0
         return segment
 

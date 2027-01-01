@@ -112,6 +112,7 @@ class _PendingAnswer:
     trace: TurnTrace
     task: asyncio.Task[None]
     followup: asyncio.Task[None] | None = None
+    followup_check: asyncio.Handle | None = None
     decided: asyncio.Event = field(default_factory=asyncio.Event)
     prefetch: Future | None = None
 
@@ -483,9 +484,21 @@ class Player:
                 self._body_wake.set()
         self.inputs.put_nowait(item)
         pending = self._pending_answer
-        if pending and not pending.followup and self.inputs.qsize() == 1:
-            # Include other transcripts already posted to this event loop. No timer.
-            asyncio.get_running_loop().call_soon(self._take_followup, pending)
+        if pending and not pending.followup:
+            # Include other transcripts already posted to this event loop.
+            if pending.followup_check:
+                pending.followup_check.cancel()
+            pending.followup_check = asyncio.get_running_loop().call_soon(self._take_followup, pending)
+
+    def _recording_deadline(self, batch: list[Input]) -> float:
+        """Give an already captured supplement the rest of one merge window, never renew it."""
+        timing = batch[-1].speech_timing
+        if (not timing or not self._stt_listener or self._stt_listener.pending_recording <= timing.segmented
+                or any(item.source != "stt" or item.photo_operation for item in batch)
+                or MotionRequest.parse([item.request_text(self._direct_address) for item in batch])):
+            return 0.
+        latency = self.cfg.latency
+        return batch[0].ts + min(latency.merge_window_ms, latency.turn_deadline_ms) / 1000
 
     def _take_followup(self, pending: _PendingAnswer) -> bool:
         """Review the whole ready batch in order, both before and during synthesis."""
@@ -494,7 +507,13 @@ class Player:
                 or not 0 < count <= max(1, self.cfg.latency.max_merge_inputs)):
             return False
         batch = [self.inputs.get_nowait() for _ in range(count)]
-        started = self._start_followup(pending, batch)
+        remaining = self._recording_deadline(batch) - time.monotonic()
+        if remaining > 0 and count < self.cfg.latency.max_merge_inputs:
+            # A filtered recording may produce no transcript. Never block playback.
+            pending.followup_check = asyncio.get_running_loop().call_later(remaining, self._take_followup, pending)
+            started = False
+        else:
+            started = self._start_followup(pending, batch)
         if not started:
             for item in batch:
                 self.inputs.put_nowait(item)
@@ -847,6 +866,7 @@ class Player:
             self.dispatcher.set_listening(
                 self.presence.listening, preparing=self._preparing_speech() is not None,
                 voice_level=getattr(self.tts, "playback_level", 0.0),
+                voice_side=getattr(self._stt_listener, "voice_side", 0), busy=busy,
             )
             if not busy:
                 focus = self.presence.opportunity(now, self.cfg.attention.idle_check_seconds)
@@ -1259,7 +1279,8 @@ class Player:
                 pass
             # Drain queued inputs first. A completed utterance arriving during
             # a text window must not inherit the rest of the text delay.
-            remaining = min(map(deadline, batch), default=0.) - time.monotonic()
+            until = min(map(deadline, batch), default=0.)
+            remaining = max(until, self._recording_deadline(batch)) - time.monotonic()
             if remaining <= 0:
                 break
             try:
@@ -1566,6 +1587,8 @@ class Player:
             self.state = State.IDLE
         finally:
             pending, self._pending_answer = self._pending_answer, None
+            if pending and pending.followup_check:
+                pending.followup_check.cancel()
             if pending and pending.followup and pending.followup is not self._active_turn:
                 pending.followup.cancel()
                 await asyncio.gather(pending.followup, return_exceptions=True)
@@ -2618,11 +2641,16 @@ class Player:
                 return
             cue = draft.cue
         if cue is not None:
-            if self._body_waiting_for is None or self._body_waiting_for.ts <= trace.t_start:
+            targets, _ = target_steps(cue, self.cfg.avatar)
+            newer_request = self._body_waiting_for and self._body_waiting_for.ts > trace.t_start
+            if newer_request or self.dispatcher.speech_gesture_conflicts(targets):
+                trace.mark("speech_cue_superseded")
+                expression = ActionPlan(emotion=cue.emotion, thinking=cue.thinking)
+                if not expression.is_empty():
+                    await self._dispatch_action(expression, trace)
+            else:
                 await self._dispatch_action(cue, trace)
                 trace.mark("speech_cue")
-            else:
-                trace.mark("speech_cue_superseded")
         caption_sent = self.osc.chatbox(cleaned) is not False
         if not caption_sent:
             trace.mark("caption_send_failed")

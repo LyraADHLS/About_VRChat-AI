@@ -9,6 +9,7 @@ import pytest
 
 from aiplayer.config import Stt
 from aiplayer.latency import TurnTrace
+from aiplayer.speech.stt import SttListener
 from aiplayer.speech.voice_activity import SpeechSegmenter, SpeechTiming, load_silero
 from tools import setup_sensevoice
 
@@ -26,6 +27,66 @@ class Detector:
     def is_speech(self, window):
         self.windows.append(window.copy())
         return bool(window[64:].any())
+
+
+def stereo_voice():
+    near = np.random.default_rng(32).normal(0, .08, 5120).astype("f")
+    return np.column_stack((near, np.roll(near, 9) * .45))
+
+
+def test_process_hears_direction_before_transcription_and_keeps_the_same_mono_audio(tmp_path, monkeypatch):
+    listener = SttListener(Stt(), output_dir=tmp_path)
+    listener._vad = Detector()
+    listener._process_format = Mock(is_float=False, bits_per_sample=16, channels=2)
+    pcm = (stereo_voice() * 32768).astype("<i2")
+    monkeypatch.setattr("aiplayer.speech.stt.time.monotonic", lambda: now)
+    now = 10.
+
+    def packets():
+        nonlocal now
+        for block in np.array_split(pcm, 17):
+            assert listener.voice_side == 0
+            now += len(block) / 16000
+            yield block.tobytes()
+        assert listener.voice_side == -1 and listener._segments.empty()
+        now += .32
+        yield pcm[:, ::-1].tobytes()
+        assert listener.voice_side == -1  # do not swivel mid-sentence
+        now += 2.
+        assert listener.voice_side == 0
+        yield np.zeros((16384, 2), dtype="<i2").tobytes()
+        yield pcm[:, ::-1].tobytes()
+        assert listener.voice_side == 1
+        listener.reset_room()
+        assert listener.voice_side == 0
+
+    source = Mock()
+    source.packets.side_effect = packets
+    listener._consume_audio_blocks(listener._process_blocks(source, np), 16000)
+    mono = (pcm.astype(np.float32) / 32768).mean(axis=1)
+    segment = listener._segments.get_nowait()
+    np.testing.assert_array_equal(segment.audio, np.concatenate([mono, mono, np.zeros(2400)]))
+    assert listener._segments.empty()
+
+
+def test_uncertain_onset_cannot_acquire_a_side_from_later_noise():
+    left = stereo_voice()
+    near, far = left.T
+    for onset in (np.column_stack((near, near)), np.column_stack((near, near * .45)),
+                  np.column_stack((near * .2, far)), np.vstack([left[:2560], left[:2560, ::-1]])):
+        stream = SpeechSegmenter(Stt(), 16000, 0, Detector())
+        assert not list(stream.feed(onset, 1.))
+        assert not list(stream.feed(left, 1.32))
+        assert stream.quiet_until > 1.32 and stream.voice_side == 0
+
+
+def test_direction_requires_stereo_game_audio_and_confirmed_speech():
+    left = stereo_voice()
+    for mode, vad, signal in (("speaker", Detector(), left), ("process", None, left),
+                              ("process", Detector(), left.mean(axis=1)), ("process", Detector(), left[:-512])):
+        stream = SpeechSegmenter(Stt(capture_mode=mode), 16000, 0, vad)
+        assert not list(stream.feed(signal, 2.))
+        assert stream.voice_side == 0
 
 
 @pytest.mark.parametrize("packet", [1, 160, 441, 512, 4096, 48000])

@@ -92,6 +92,11 @@ The helper accepts an optional `--sample-rate` argument and defaults to
 SenseVoice receives its native input format directly. The player playback monitor
 leaves the rate at 44100 Hz to preserve physical playback quality.
 
+With the default 16 kHz stereo process capture and Silero voice detection, an idle
+avatar with neck and torso controls can turn slightly toward a speaker. The first
+320 ms of speech provide a single left or right cue. Unclear audio leaves the pose
+alone. Explicit actions take priority, and the cue never moves the camera or player.
+
 Choose `auto` to permit fallback to the whole playback device, or
 `speaker` to listen to that device directly.
 

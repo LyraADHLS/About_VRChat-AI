@@ -18,8 +18,10 @@ from aiplayer.motion.plan import parse_control_line
 from aiplayer.osc import VRChatOSC
 from aiplayer.perception.logtail import LogEvent
 from aiplayer.runtime import Input, Player
+from aiplayer.speech.speakers import SpeakerLabel
+from aiplayer.speech.stt import SttListener
 from aiplayer.speech.tts import PlaybackProgress
-from aiplayer.speech.voice_activity import SpeechTiming
+from aiplayer.speech.voice_activity import SpeechTiming, Utterance
 
 
 class Conversation:
@@ -170,7 +172,6 @@ class LiveSession(unittest.IsolatedAsyncioTestCase):
         p.memory.add("上间房里的暗号", "昨天约好过")
         p.feed("请后退两步")
         old = p.inputs.get_nowait()
-        from aiplayer.speech.stt import SttListener
         p._stt_listener = SttListener(p.cfg.stt, output_dir=Path("."))
         p._stt_listener._callback = p._on_stt_transcript
         self.change_room(p)
@@ -296,6 +297,86 @@ class LiveSession(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(p.presence.preparing)
         self.assertEqual(p.presence.focus.subject, "山里的萤火虫")
         self.assertNotIn("沙滩晚霞", str(p.llm.prompts[-1]))
+
+    def recorded_speech(self, p, count, window=600):
+        """Feed the real recognition queue one completed callback at a time, without audio devices."""
+        p.cfg = replace(p.cfg, latency=replace(p.cfg.latency, merge_window_ms=window))
+        listener = p._stt_listener = SttListener(p.cfg.stt, output_dir=Path("."))
+        listener._started = True
+        listener._callback = p._on_stt_transcript
+        now = time.monotonic()
+        for n in reversed(range(count)):
+            end = now - 2 * n
+            listener._enqueue_segment(Utterance(0, (), 16000, end - 2, end - 1, end))
+
+        def deliver(text, name="甲"):
+            segment = listener._segments.get_nowait()
+            timing = SpeechTiming(segment.started, segment.ended, segment.segmented, now, now, now)
+            speaker = SpeakerLabel(name, registered=True) if name else None
+            listener._deliver(segment.room, text, "zh", speaker, timing)
+            listener._processed_until = segment.segmented
+        return deliver
+
+    async def test_recorded_supplements_arriving_on_different_ticks_share_one_turn(self):
+        p = self.player("那就带伞。")
+        p._exit_after_turns = 1
+        deliver = self.recorded_speech(p, 3)
+        task = asyncio.create_task(p._turns())
+        deliver("我想出门。")
+        await asyncio.sleep(0)
+        deliver("去湖边看看。")
+        await asyncio.sleep(0)
+        deliver("要下雨了。", None)
+        await asyncio.wait_for(task, .4)
+        prompt, = p.llm.prompts
+        self.assertEqual(prompt[-1]["content"], "甲：我想出门。\n甲：去湖边看看。\n环境音频：要下雨了。")
+        self.assertIsNone(p._last_partner)
+        self.assertEqual(self.display, ["那就带伞。"])
+        self.assertTrue(p.inputs.empty())
+
+    async def test_pending_answer_does_not_spend_its_one_revision_on_a_partial_batch(self):
+        voice = EditableVoice()
+        p = self.player("去海边。", "<<say=revise>>\n那就去山里。", voice=voice)
+        p._exit_after_turns = 2
+        task = asyncio.create_task(p._turns())
+        try:
+            p._queue_player_input(Input("去海边吗？", "甲", source="stt"))
+            self.assertTrue(await asyncio.to_thread(voice.started_waiting.wait, 1))
+            deliver = self.recorded_speech(p, 2)
+            deliver("等等。")
+            await asyncio.sleep(0)
+            self.assertIsNone(p._pending_answer.followup)
+            deliver("我想去山里。")
+            await asyncio.wait_for(task, 1)
+            self.assertEqual(p.llm.prompts[1][-1]["content"], "甲：等等。\n甲：我想去山里。")
+            self.assertEqual(self.display, ["那就去山里。"])
+            self.assertTrue(p.inputs.empty())
+        finally:
+            voice.play.set()
+            voice.finished.set()
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    async def test_missing_transcript_is_bounded_and_a_room_change_drops_old_audio(self):
+        p = self.player()
+        deliver = self.recorded_speech(p, 2, window=30)
+        deliver("第一句。")
+        first = await asyncio.wait_for(anext(p._batches()), .3)
+        self.assertEqual([i.text for i in first], ["第一句。"])
+        self.change_room(p)
+        self.assertFalse(p._stt_listener.pending_recording)
+        deliver("上间房迟到的转写。")
+        self.assertTrue(p.inputs.empty())
+
+    async def test_only_a_recorded_supplement_can_delay_ordinary_speech(self):
+        for first, count in (("今天真好。", 1), ("后退几步。", 2), ("站定。", 2)):
+            with self.subTest(first=first):
+                p = self.player()
+                deliver = self.recorded_speech(p, count)
+                p._stt_listener._sound_quiet_until = time.monotonic() + 2
+                deliver(first)
+                batch = await asyncio.wait_for(anext(p._batches()), .2)
+                self.assertEqual([i.text for i in batch], [first])
 
     async def test_already_posted_supplements_get_one_review_without_claiming_another_voice(self):
         for last in ("甲", "乙", "环境音频"):
@@ -1152,6 +1233,36 @@ class LiveSession(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(task, 1)
         self.assertEqual(actions, [("wave", True)])
         self.assertEqual(self.display, ["这边这边！"])
+
+    async def test_speech_pose_yields_only_to_conflicting_motion_during_synthesis(self):
+        avatar = Avatar(body_axes={"waist": ("Bend",)}, torso_horizontal_param="Turn",
+                        torso_vertical_param="Lean", capabilities={"torso": True},
+                        emotion_params={"happy": "Happy"})
+        for joint, target in (("waist", "-0.45"), ("torso", "0:0.3")):
+            with self.subTest(joint=joint):
+                voice = EditableVoice()
+                p = self.player("<<emotion=happy pose_path=500:waist:0.12/release>>\n这边风景好。",
+                                voice=voice, avatar=avatar)
+                p._body_llm = Conversation(f"<<silence pose_path=1500:{joint}:{target}>>")
+                task = asyncio.create_task(p._run_turn([Input("你觉得呢？", "甲", source="stt")]))
+                try:
+                    self.assertTrue(await asyncio.to_thread(voice.started_waiting.wait, 1))
+                    await p._run_motion_turn([Input("站姿", "", source="motion", quiet_body_review=True)],
+                                             background=True)
+                    active = p.dispatcher._pose_paths[joint]
+                finally:
+                    voice.play.set()
+                    voice.finished.set()
+                    await asyncio.wait_for(task, 2)
+                self.assertIs(p.dispatcher._pose_paths[joint], active)
+                marks = p.latency._recent[-1]["marks_s"]
+                self.assertEqual("speech_cue_superseded" in marks, joint == "waist")
+                self.assertEqual("speech_cue" in marks, joint != "waist")
+                self.assertIn("waist", p.dispatcher._pose_paths)
+                self.assertIn("emotion", p.latency._recent[-1]["actions"][0]["dispatched"])
+                self.assertEqual(self.display, ["这边风景好。"])
+                self.assertEqual(voice.items, self.display)
+                self.assertEqual(voice.interrupts, 0)
 
     async def test_new_pose_and_pending_speech_keep_one_outcome_per_cue(self):
         avatar = Avatar(body_axes={"waist": ("Bend",)}, torso_horizontal_param="Turn",

@@ -17,6 +17,7 @@ from aiplayer.speech.stt import (
     infer_language_from_text,
     simplify_chinese,
 )
+from aiplayer.speech.voice_activity import Utterance
 
 
 class _Stream:
@@ -76,14 +77,15 @@ class SenseVoiceTests(unittest.TestCase):
     def test_queue_pressure_preserves_audio_and_end_marker_in_order(self) -> None:
         listener = SttListener(Stt(), output_dir=Path("."))
         listener._segments = queue.Queue(maxsize=1)
-        listener._enqueue_segment("first")
+        first, second = (Utterance(0, np.zeros(160), 16000, i, i + .01, i + .1) for i in (1, 2))
+        listener._enqueue_segment(first)
         def produce():
-            listener._enqueue_segment("second")
+            listener._enqueue_segment(second)
             listener._close_segment_queue()
         producer = threading.Thread(target=produce, daemon=True)
         producer.start()
         try:
-            self.assertEqual([listener._segments.get(timeout=1) for _ in range(3)], ["first", "second", None])
+            self.assertEqual([listener._segments.get(timeout=1) for _ in range(3)], [first, second, None])
         finally:
             listener._stop.set()
             producer.join(1)

@@ -92,16 +92,29 @@ class SttListener:
         self._speaker_error_at = float("-inf")
         self.speakers: Speakers | None = None
         self._sound_quiet_until = 0.0
-        self._transcribing = False
+        self._voice_side = 0
+        self._captured: tuple[int, float] = (0, 0.)
+        self._processed_until = 0.
         self._process_source = None
         self._process_format = None
         self._capture_sample_rate = max(8000, int(cfg.sample_rate))
 
     @property
     def sound_quiet_until(self) -> float:
-        if self._started and (self._transcribing or not self._segments.empty()):
+        if self.pending_recording:
             return max(self._sound_quiet_until, time.monotonic() + 0.25)
         return self._sound_quiet_until
+
+    @property
+    def pending_recording(self) -> float:
+        """End of the last complete segment still queued or being transcribed in this room."""
+        room, end = self._captured
+        return end if self._started and room == self._room and end > self._processed_until else 0.
+
+    @property
+    def voice_side(self) -> int:
+        # Queued transcriptions prolong listening, but can't locate a live speaker.
+        return self._voice_side if time.monotonic() < self._sound_quiet_until else 0
 
     @property
     def started(self) -> bool:
@@ -122,6 +135,7 @@ class SttListener:
         self._stop.clear()
         self._callback = callback if with_timing else lambda text, lang, speaker, timing: callback(text, lang, speaker)
         self._loop = loop
+        self._captured = (self._room, 0.)
         self._started = True
         self._segments = queue.Queue(maxsize=8)
         self._thread = threading.Thread(
@@ -143,6 +157,7 @@ class SttListener:
         """Invalidate old queued and in-flight audio without reopening the device."""
         self._room += 1
         self._sound_quiet_until = 0.0
+        self._voice_side = 0
         if self.speakers is not None:
             self.speakers.reset_room()
 
@@ -239,7 +254,6 @@ class SttListener:
                 if room != self._room:
                     continue
                 try:
-                    self._transcribing = True
                     audio_seconds = len(segment.audio) / segment.sample_rate
                     started = time.monotonic()
                     audio = self._audio_at_16k(np, segment.audio, segment.sample_rate)
@@ -272,7 +286,7 @@ class SttListener:
                         self._log(self._language.ui("[stt] 识别失败：", "[stt] Transcription failed: ") + str(exc))
                         last_error = now
                 finally:
-                    self._transcribing = False
+                    self._processed_until = segment.segmented
         except Exception as exc:
             self._log(self._language.ui("[stt] 转写停止：", "[stt] Transcription stopped. ") + str(exc))
         finally:
@@ -378,6 +392,7 @@ class SttListener:
                 except Exception as exc:
                     message = str(exc)
                 finally:
+                    self._voice_side = 0
                     if source is not None:
                         source.close()
                     self._process_source = source = None
@@ -424,8 +439,8 @@ class SttListener:
                     f"float={audio_format.is_float}"
                 )
             if audio_format.channels > 1:
+                # Leave the mono mix to the segmenter so it can also hear direction.
                 samples = samples.reshape(-1, audio_format.channels)
-                samples = samples.mean(axis=1)
             yield np.asarray(samples, dtype=np.float32)
 
     def _consume_audio_blocks(self, blocks, sample_rate: int) -> None:
@@ -442,6 +457,7 @@ class SttListener:
             for segment in stream.feed(chunk, time.monotonic()):
                 self._enqueue_segment(segment)
             if stream.room == self._room:
+                self._voice_side = stream.voice_side
                 self._sound_quiet_until = stream.quiet_until
         if not self._stop.is_set() and stream.room == self._room:
             segment = stream.finish(time.monotonic())
@@ -451,7 +467,9 @@ class SttListener:
     def _close_segment_queue(self) -> None:
         self._enqueue_segment(None)
 
-    def _enqueue_segment(self, segment) -> None:
+    def _enqueue_segment(self, segment: Utterance | None) -> None:
+        if segment is not None:
+            self._captured = (segment.room, segment.segmented)
         while not self._stop.is_set():
             try:
                 self._segments.put(segment, timeout=0.25)

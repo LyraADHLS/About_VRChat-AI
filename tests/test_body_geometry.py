@@ -28,6 +28,66 @@ except ImportError:
 
 
 class BalanceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_listening_turn_only_changes_free_yaw_and_yields_when_busy(self):
+        avatar = Avatar(torso_horizontal_param="Twist", torso_vertical_param="Lean",
+                        neck_horizontal_param="Yaw", neck_vertical_param="Pitch",
+                        capabilities={"torso": True}, right_arm_axes=("Lift", "Bend", "Wrist"),
+                        body_axes={"pelvis": ("Shift", "Depth", "Drop"), "waist": ("Side",),
+                                   "left_leg": ("Thigh", "Knee", "Ankle")})
+        baseline, listener = [Dispatcher(Mock(), avatar, Safety()) for _ in range(2)]
+        for d in (baseline, listener):
+            self.addAsyncCleanup(d.aclose)
+            d._start_motion = Mock()
+            d.start_posture_control()
+            d._balance._random.seed(21)
+            d.set_listening(True)
+        previous = 0.
+        for i in range(240):
+            # A reply interrupts the turn. The same voice must not trigger it again.
+            listener.set_listening(True, voice_side=-1, busy=i == 90)
+            for d in (baseline, listener):
+                d._advance_posture(i / 60, i / 60, 1 / 60)
+                d._publish_motion()
+            for channel, pose in baseline._sent_joints.items():
+                other = listener._sent_joints[channel]
+                if channel in {"neck", "torso"}:
+                    self.assertEqual(pose[1], other[1])
+                    if i == 89:
+                        self.assertLess(other[0], pose[0] - .1)
+                else:
+                    self.assertEqual(pose, other)
+            yaw = listener._pose_start("neck")[0]
+            self.assertLess(abs(yaw - previous), .012)
+            previous = yaw
+        self.assertEqual(baseline._sent_joints, listener._sent_joints)
+        self.assertFalse(listener.finite_motion_active)
+        listener._osc.move.assert_not_called()
+        listener._osc.send.assert_not_called()
+
+    async def test_voice_cannot_override_an_action_or_replay_after_it(self):
+        avatar = Avatar(torso_horizontal_param="Twist", torso_vertical_param="Lean",
+                        neck_horizontal_param="Yaw", neck_vertical_param="Pitch",
+                        right_arm_axes=("Lift", "Bend", "Wrist"), capabilities={"torso": True, "head": True})
+        for action in ("head=right:soft:500", "move=back:soft:500", "neck=right:soft:500",
+                       "pose_path=600:right_arm:.55:.7:.3/400:right_arm:.55:.7:-.25/release",
+                       "pose_path=600:neck:.35:.1+torso:.2:.1/hold", "idle=still", "idle=free"):
+            now = 10.
+            with self.subTest(action=action), patch("aiplayer.motion.controller.time.monotonic", side_effect=lambda: now):
+                pair = [Dispatcher(Mock(), avatar, Safety(allow_move=True)) for _ in range(2)]
+                for d in pair:
+                    self.addAsyncCleanup(d.aclose)
+                    d._start_motion = Mock()
+                    d.start_posture_control()
+                    d._balance._random.seed(10)
+                    receipt = await d.apply(parse_control_line("<<" + action + ">>"))
+                    self.assertTrue(receipt.dispatched)
+                for _ in range(70):
+                    now += .05
+                    for d, side in zip(pair, (0, -1)):
+                        d.set_listening(True, voice_side=side)
+                        d._motion_tick(now, now - .05)
+                    self.assertEqual(pair[0]._sent_joints, pair[1]._sent_joints)
+
     async def test_free_neck_partly_stabilizes_the_head_and_yields_to_explicit_poses(self):
         avatar = Avatar(torso_horizontal_param="Twist", torso_vertical_param="Lean", capabilities={"torso": True},
                         neck_horizontal_param="NeckYaw", neck_vertical_param="NeckPitch")

@@ -176,6 +176,7 @@ class Dispatcher:
         self._balance = PostureController()
         self._standing_support = avatar.support_entry if avatar.capabilities.get("planted_stance") else ()
         self._listening = False
+        self._heard_side = self._orient_side = 0
         self._preparing = False
         self._voice_level = 0.0
         self._default_balance = BalanceGoal()
@@ -1417,6 +1418,15 @@ class Dispatcher:
         occupied.update(self._presets.occupied())
         return {key + "_arm" if key in self._arm_params else key for key in occupied}
 
+    def speech_gesture_conflicts(self, targets: set[str]) -> bool:
+        """A delayed gesture may use free joints, but must not take over a live pose."""
+        if not targets - {"gaze"}:
+            return False
+        # Taking body control cancels these handoffs even on unrelated joints.
+        if self._pending_palms or self._pose_handoff:
+            return True
+        return bool(targets & self._occupied_joints() or ("gesture" in targets and self._presets.gesturing))
+
     def free_gesture_joints(self) -> set[str]:
         """An optional gesture must leave stance, holds and movement handoffs intact."""
         if (not self.autonomous_motion_enabled or self._pending_palms or self._pose_handoff
@@ -1459,8 +1469,16 @@ class Dispatcher:
     def has_balance_goal(self, goal: BalanceGoal) -> bool:
         return self._balance_mode and self._balance.goal == goal
 
-    def set_listening(self, listening: bool, *, preparing: bool = False, voice_level: float = 0.) -> None:
+    def set_listening(
+        self, listening: bool, *, preparing: bool = False, voice_level: float = 0.,
+        voice_side: int = 0, busy: bool = False,
+    ) -> None:
         self._listening = listening
+        side = voice_side if listening else 0
+        if side != self._heard_side:
+            self._heard_side = self._orient_side = side
+        if busy or not self.autonomous_motion_enabled or not self._balance.goal.enabled:
+            self._orient_side = 0
         self._preparing = preparing
         self._voice_level = voice_level
 
@@ -1835,9 +1853,12 @@ class Dispatcher:
         ):
             pelvis = (pelvis[0], pelvis[1], 0.0)
         yaw, pitch = self._pose_values.get("torso", (0., 0.))
+        # Yield for the rest of this utterance. A turn can invalidate the old bearing.
+        if self._orient_side and (authored or self._contact or self._pending_palms or self.finite_motion_active):
+            self._orient_side = 0
         targets = self._balance.step(dt, left_effort=arm_effort("left"), right_effort=arm_effort("right"),
                                      contact=contact, walking=walking, listening=self._listening,
-                                     preparing=self._preparing, voice_level=self._voice_level,
+                                     preparing=self._preparing, voice_level=self._voice_level, voice_side=self._orient_side,
                                      torso_yaw=yaw if driven("torso") else 0.0,
                                      torso_pitch=pitch if driven("torso") else 0.0,
                                      waist_side=self._pose_start("waist")[0] if driven("waist") else 0.0,

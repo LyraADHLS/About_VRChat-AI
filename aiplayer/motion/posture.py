@@ -199,6 +199,7 @@ class PostureController:
         self._chest_pitch = self._chest_pitch_speed = 0.0
         self._left_load = self._right_load = self._arm_sway = (0.0, 0.0)
         self._listening = 0.0
+        self._orientation = (0., 0.)
         self._preparation = self._voice = self._expression = self._lead = (0., 0.)
         self._neck_yaw = self._neck_pitch = (0., 0.)
         self._openness = .35
@@ -227,11 +228,12 @@ class PostureController:
         attention = .43 + .2 * self._listening if self.enabled and self.goal.enabled else 0.
         self._neck_yaw = follow_axis(*self._neck_yaw, -attention * yaw, dt, rate=9.)
         self._neck_pitch = follow_axis(*self._neck_pitch, 1.65 * attention * pitch, dt, rate=9.)
-        return self._neck_yaw[0], self._neck_pitch[0]
+        return self._neck_yaw[0] + .34 * self._orientation[0], self._neck_pitch[0]
 
     def step(
         self, dt: float, *, left_effort: float, right_effort: float,
         contact: float, walking: bool, listening: bool = False, preparing: bool = False, voice_level: float = 0.,
+        voice_side: int = 0,
         torso_pitch: float = 0.0, torso_yaw: float = 0.0, waist_side: float = 0.0,
         pelvis: tuple[float, ...] | None = None, pelvis_driven: bool = False, hip_scale: float = 1.0,
         standing_support: tuple[float, ...] = (),
@@ -242,6 +244,8 @@ class PostureController:
         bias, sway = self.goal.bias, self.goal.sway
         breath = math.sin(self._time * 1.52)
         active = self.enabled and self.goal.enabled and not walking
+        # Share one smooth turn between neck and chest, independent of weight transfer.
+        self._orientation = follow_axis(*self._orientation, voice_side if active and listening else 0., dt, rate=5.)
         if active:
             sway *= (1 - 0.65 * min(1.0, contact)) * (1 - 0.48 * self._listening)
             if self._time >= self._next_transfer:
@@ -361,7 +365,7 @@ class PostureController:
         return {
             "pelvis": hips,
             "waist": (waist_bend,),
-            "torso": (-0.58 * self._chest_shift + .4 * lead * expression, self._chest_pitch),
+            "torso": (-0.58 * self._chest_shift + .4 * lead * expression + .16 * self._orientation[0], self._chest_pitch),
             "left_leg": supporting_leg(-1),
             "right_leg": supporting_leg(1),
             "left_shoulder": shoulder(-1, left_effort),
